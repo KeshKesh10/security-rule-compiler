@@ -33,6 +33,7 @@ class Threshold(BaseModel):
 
     count: int
     window_seconds: int
+    operator: Literal["gt", "gte", "lt", "lte", "eq", "neq"] = "gte"
 
 
 class DetectionRule(BaseModel):

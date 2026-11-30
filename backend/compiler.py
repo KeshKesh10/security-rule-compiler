@@ -51,8 +51,6 @@ def compile_rule(rule: DetectionRule) -> str:
     document: Dict[str, Any] = {
         "title": rule.name,
         "id": rule_id,
-        "status": "test",
-        "description": rule.description,
         "logsource": LOGSOURCES[rule.event_type],
         "detection": detection,
     }
@@ -62,17 +60,22 @@ def compile_rule(rule: DetectionRule) -> str:
         correlation_id = str(uuid5(NAMESPACE_URL, canonical + ":correlation"))
         documents.append(
             {
-                "title": rule.name + " - threshold correlation",
+                "title": rule.name,
                 "id": correlation_id,
                 "status": "test",
+                "description": rule.description,
                 "correlation": {
                     "type": "event_count",
                     "rules": [rule_id],
+                    "group-by": [],
                     "timespan": _format_timespan(rule.threshold.window_seconds),
-                    "condition": {"gte": rule.threshold.count},
+                    "condition": {rule.threshold.operator: rule.threshold.count},
                 },
             }
         )
+    else:
+        document["status"] = "test"
+        document["description"] = rule.description
     return yaml.safe_dump_all(documents, explicit_start=True, sort_keys=False)
 
 

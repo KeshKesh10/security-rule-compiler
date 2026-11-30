@@ -1,4 +1,5 @@
 import ipaddress
+import operator
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Sequence
 
@@ -44,6 +45,14 @@ def simulate(rule: DetectionRule, logs: Sequence[LogEntry]) -> SimulationMetrics
         predicted = set()
         window = rule.threshold.window_seconds
         ordered = sorted(matching, key=lambda index: logs[index].timestamp)
+        comparison = {
+            "gt": operator.gt,
+            "gte": operator.ge,
+            "lt": operator.lt,
+            "lte": operator.le,
+            "eq": operator.eq,
+            "neq": operator.ne,
+        }[rule.threshold.operator]
         for position, index in enumerate(ordered):
             current_time = logs[index].timestamp
             start = position
@@ -52,7 +61,7 @@ def simulate(rule: DetectionRule, logs: Sequence[LogEntry]) -> SimulationMetrics
                 and (current_time - logs[ordered[start]].timestamp).total_seconds() <= window
             ):
                 start -= 1
-            if position - start >= rule.threshold.count:
+            if comparison(position - start, rule.threshold.count):
                 predicted.update(ordered[start + 1 : position + 1])
 
     tp = sum(1 for i, log in enumerate(logs) if i in predicted and log.is_malicious)

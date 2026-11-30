@@ -15,6 +15,7 @@ class AstCondition:
 class Threshold:
     count: int
     window_seconds: int
+    operator: str = "gte"
 
 
 @dataclass(frozen=True)

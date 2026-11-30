@@ -31,6 +31,17 @@ pytest
 
 The interactive API schema is available at `http://127.0.0.1:8000/docs`.
 
+To start the frontend in a second terminal:
+
+```sh
+cd frontend
+npm ci
+npm run dev
+```
+
+Open `http://localhost:5173`. Run frontend tests with `npm test` and create a
+production build with `npm run build`.
+
 ## Parser/backend AST contract
 
 The parser should pass its AST as JSON with this shape:
@@ -44,7 +55,7 @@ The parser should pass its AST as JSON with this shape:
     {"field": "DestinationIp", "operator": "cidr", "value": "203.0.113.0/24"},
     {"field": "DestinationPort", "operator": "eq", "value": 443}
   ],
-  "threshold": {"count": 3, "window_seconds": 300}
+  "threshold": {"count": 3, "window_seconds": 300, "operator": "gte"}
 }
 ```
 
@@ -52,7 +63,8 @@ The parser should pass its AST as JSON with this shape:
 fields are defined in `backend/semantic.py`; operators are `eq`, `neq`,
 `contains`, `startswith`, `endswith`, `in`, `cidr`, `gt`, `gte`, `lt`, and
 `lte`. IP fields accept only `eq`, `neq`, or `cidr`. Threshold windows are
-limited to 1–86400 seconds.
+limited to 1–86400 seconds. The threshold `operator` can be `gt`, `gte`,
+`lt`, `lte`, `eq`, or `neq`; it defaults to `gte` for existing API clients.
 
 ## API
 
@@ -72,19 +84,18 @@ curl -X POST http://127.0.0.1:8000/api/rules/validate \
   -d '{"name":"Test","event_type":"network_connection","conditions":[{"field":"DestinationPort","operator":"eq","value":443}]}'
 ```
 
-## Integration boundary and limitations
+## Limitations
 
-The repository did not contain the DSL, parser, or AST implementation when
-this backend was added. No replacement parser is included. Owynn should map
-parser output to the JSON contract above; once the grammar and parser are
-available, Gemini DSL generation and its parser-driven repair loop can be
-connected and tested end to end. Gemini credentials and generation are not
-configured in this version.
+The DSL parser is integrated with the backend, but Gemini generation and its
+repair loop are not implemented or configured.
 
 The Sigma output uses a limited Windows log-source mapping and supports only
 the fields/operators listed above. Correlation counts are not grouped by a
-field. The simulator operates only on caller-supplied or bundled synthetic
-logs and must not be interpreted as production monitoring.
+field (`group-by: []`). The simulator evaluates observed event windows and
+labels the matching events in each qualifying window; it does not detect
+empty windows. It operates only on caller-supplied or bundled synthetic logs
+and must not be interpreted as production monitoring. Sigma correlation
+support depends on the consuming tool and backend.
 
 ## Detection DSL
 
@@ -94,26 +105,26 @@ The parser is a dependency-free recursive-descent implementation in
 backend contract.
 
 ```ebnf
-rule       ::= "alert" "on" event_id "count" comparison integer "within" time_window ["from" source] EOF
-comparison ::= ">" | ">=" | "<" | "<=" | "=" | "!="
+rule       ::= "alert" "on" event_id "count" comparison integer "within" time_window EOF
+comparison ::= ">" | ">=" | "<" | "<=" | "=" | "==" | "!="
 event_id   ::= "ssh_failed_login" | "network_connection" | "process_creation" | "file_access"
 time_window ::= integer ("ms" | "s" | "m" | "h" | "d")
-source     ::= "external_ip" | "internal_ip"
 integer    ::= digit+
 ```
 
 Supported examples:
 
 ```text
-alert on ssh_failed_login count > 5 within 60s from external_ip
+alert on ssh_failed_login count > 5 within 60s
 alert on ssh_failed_login count >= 10 within 5m
 alert on network_connection count < 3 within 2h
 ```
 
-The parser rejects unknown event identifiers, unsupported operators, missing
-keywords, missing thresholds, invalid time units, unsupported sources, lexer
-characters, and trailing tokens. Semantic validation remains in
-`backend/semantic.py`, as agreed with the backend.
+Millisecond windows must be exact whole seconds: `2000ms` is accepted, but
+`60ms` is rejected. `external_ip` and `internal_ip` source clauses are
+rejected until actual network ranges are defined. The parser also rejects
+unknown events, unsupported operators, malformed input, and trailing tokens.
+Semantic validation remains in `backend/semantic.py`.
 
 Parser AST example:
 
@@ -123,10 +134,9 @@ Parser AST example:
   "description": "DSL-generated detection rule.",
   "event_type": "authentication",
   "conditions": [
-    {"field": "Status", "operator": "eq", "value": "failure"},
-    {"field": "SourceIp", "operator": "cidr", "value": "0.0.0.0/0"}
+    {"field": "Status", "operator": "eq", "value": "failure"}
   ],
-  "threshold": {"count": 5, "window_seconds": 60}
+  "threshold": {"count": 5, "window_seconds": 60, "operator": "gt"}
 }
 ```
 

@@ -113,8 +113,36 @@ def test_compiler_generates_deterministic_sigma_and_correlation():
     assert len(documents) == 2
     assert documents[0]["detection"]["condition"] == "selection_0 and selection_1"
     assert documents[1]["correlation"]["timespan"] == "5m"
+    assert documents[1]["correlation"]["group-by"] == []
     assert documents[1]["correlation"]["condition"] == {"gte": 3}
     assert compile_rule(candidate) == output
+
+
+@pytest.mark.parametrize(
+    ("comparison", "operator"),
+    [(">", "gt"), (">=", "gte"), ("<", "lt"), ("<=", "lte"), ("=", "eq"), ("!=", "neq")],
+)
+def test_dsl_compilation_preserves_count_comparison(comparison, operator):
+    response = client.post(
+        "/api/rules/dsl/compile",
+        json={"rule": "alert on network_connection count {} 5 within 60s".format(comparison)},
+    )
+    assert response.status_code == 200
+    result = response.json()
+    assert result["ast"]["threshold"]["operator"] == operator
+    documents = list(yaml.safe_load_all(result["sigma"]))
+    assert documents[1]["correlation"]["condition"] == {operator: 5}
+    assert documents[1]["correlation"]["group-by"] == []
+
+
+def test_dsl_compile_rejects_subsecond_windows_and_undefined_sources():
+    for text in [
+        "alert on network_connection count >= 2 within 60ms",
+        "alert on network_connection count >= 2 within 60s from external_ip",
+    ]:
+        response = client.post("/api/rules/dsl/compile", json={"rule": text})
+        assert response.status_code == 422
+        assert response.json()["detail"]["errors"]
 
 
 def test_compiler_refuses_semantically_invalid_rule():
@@ -186,3 +214,25 @@ def test_simulator_handles_zero_denominators():
     )
     result = simulate(candidate, [log])
     assert result.precision == result.recall == result.f1 == 0.0
+
+
+@pytest.mark.parametrize(
+    ("comparison", "expected_detected"),
+    [("gt", 0), ("gte", 2), ("lt", 1), ("lte", 2), ("eq", 2), ("neq", 1)],
+)
+def test_simulator_uses_count_comparison(comparison, expected_detected):
+    candidate = rule(
+        conditions=[{"field": "DestinationPort", "operator": "eq", "value": 443}],
+        threshold={"count": 2, "window_seconds": 60, "operator": comparison},
+    )
+    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    logs = [
+        LogEntry(
+            timestamp=base + timedelta(seconds=offset),
+            event_type="network_connection",
+            fields={"DestinationPort": 443},
+            is_malicious=True,
+        )
+        for offset in (0, 20)
+    ]
+    assert simulate(candidate, logs).true_positives == expected_detected

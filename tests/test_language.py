@@ -22,7 +22,7 @@ def test_lexer_rejects_unexpected_character():
     "text",
     [
         "alert on ssh_failed_login count > 5 within 60s",
-        "alert on ssh_failed_login count >= 10 within 5m from external_ip",
+        "alert on ssh_failed_login count >= 10 within 5m",
         "alert on network_connection count < 3 within 2h",
     ],
 )
@@ -35,11 +35,32 @@ def test_parser_accepts_valid_inputs(text):
 
 
 def test_parser_creates_expected_ssh_ast():
-    rule = parse_rule("alert on ssh_failed_login count > 5 within 60s from external_ip")
+    rule = parse_rule("alert on ssh_failed_login count > 5 within 60s")
     data = rule.to_dict()
     assert data["event_type"] == "authentication"
-    assert data["threshold"] == {"count": 5, "window_seconds": 60}
-    assert {condition["field"] for condition in data["conditions"]} == {"Status", "SourceIp"}
+    assert data["threshold"] == {"count": 5, "window_seconds": 60, "operator": "gt"}
+    assert {condition["field"] for condition in data["conditions"]} == {"Status"}
+
+
+@pytest.mark.parametrize(
+    ("comparison", "operator"),
+    [(">", "gt"), (">=", "gte"), ("<", "lt"), ("<=", "lte"), ("=", "eq"), ("!=", "neq")],
+)
+def test_parser_preserves_count_comparison(comparison, operator):
+    rule = parse_rule("alert on network_connection count {} 5 within 60s".format(comparison))
+    assert rule.threshold.operator == operator
+
+
+def test_parser_only_accepts_whole_second_millisecond_windows():
+    assert parse_rule("alert on network_connection count >= 2 within 2000ms").threshold.window_seconds == 2
+    with pytest.raises(ParseError, match="whole seconds"):
+        parse_rule("alert on network_connection count >= 2 within 60ms")
+
+
+@pytest.mark.parametrize("source", ["external_ip", "internal_ip"])
+def test_parser_rejects_source_until_network_ranges_are_defined(source):
+    with pytest.raises(ParseError, match="network ranges are defined"):
+        parse_rule("alert on network_connection count >= 2 within 60s from " + source)
 
 
 @pytest.mark.parametrize(

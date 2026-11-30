@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import "./styles.css";
 import { compileDsl, getSampleLogs, simulateRule, validateDsl } from "./api";
 
-const EXAMPLE = "alert on ssh_failed_login count > 5 within 60s from external_ip";
+const EXAMPLE = "alert on network_connection count >= 2 within 5m";
 
 function ErrorList({ errors }) {
   if (!errors?.length) return null;
@@ -40,8 +40,13 @@ function App() {
     try {
       const result = await validateDsl(rule);
       setValidation(result);
-      if (result.ast) setAst(result.ast);
-    } catch (error) { setRequestError(error.message); setValidation(null); }
+      setAst(result.valid ? result.ast : null);
+      setMetrics(null);
+      if (!result.valid) setSigma("");
+    } catch (error) {
+      setRequestError(error.message); setValidation(null); setAst(null);
+      setSigma(""); setMetrics(null);
+    }
     finally { setLoading(""); }
   }
 
@@ -53,7 +58,7 @@ function App() {
       setValidation({ valid: true, errors: [] });
     } catch (error) {
       setRequestError(error.message);
-      setSigma("");
+      setSigma(""); setAst(null); setMetrics(null); setValidation(null);
       try {
         const result = await validateDsl(rule);
         setValidation(result);
@@ -83,6 +88,15 @@ function App() {
     if (sigma) await navigator.clipboard.writeText(sigma);
   }
 
+  function updateRule(value) {
+    setRule(value);
+    setValidation(null);
+    setSigma("");
+    setAst(null);
+    setMetrics(null);
+    setRequestError("");
+  }
+
   return (
     <main className="min-h-screen bg-[#07111f] text-slate-200">
       <header className="border-b border-slate-800 bg-slate-950/80 px-6 py-4">
@@ -94,7 +108,8 @@ function App() {
           <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-slate-400">Detection rule editor</h2>
           <textarea
             value={rule}
-            onChange={(event) => setRule(event.target.value)}
+            onChange={(event) => updateRule(event.target.value)}
+            disabled={Boolean(loading)}
             rows={6}
             className="w-full resize-y rounded-lg border border-slate-700 bg-slate-950 p-4 font-mono text-sm text-cyan-100 outline-none focus:border-cyan-600"
             aria-label="Detection rule"

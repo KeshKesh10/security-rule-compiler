@@ -20,12 +20,6 @@ EVENT_MAP = {
 OPERATOR_MAP = {">": "gt", "<": "lt", ">=": "gte", "<=": "lte", "=": "eq", "==": "eq", "!=": "neq",
                "gt": "gt", "gte": "gte", "lt": "lt", "lte": "lte", "eq": "eq", "neq": "neq"}
 
-SOURCE_MAP = {
-    "external_ip": ("SourceIp", "cidr", "0.0.0.0/0"),
-    "internal_ip": ("SourceIp", "cidr", "10.0.0.0/8"),
-}
-
-
 class Parser:
     def __init__(self, text: str):
         self.text = text
@@ -52,13 +46,15 @@ class Parser:
         time_amount, time_unit = self._accept("TIME").value
         window_seconds = self._time_to_seconds(time_amount, time_unit)
 
-        source = None
         if self._check("KEYWORD", "from"):
             self._advance()
             source_name = self._accept("IDENTIFIER").value
-            if source_name not in SOURCE_MAP:
-                raise ParseError("Unsupported source condition '{}'".format(source_name), self._previous().position)
-            source = SOURCE_MAP[source_name]
+            if source_name in {"external_ip", "internal_ip"}:
+                raise ParseError(
+                    "Source condition '{}' is unavailable until network ranges are defined".format(source_name),
+                    self._previous().position,
+                )
+            raise ParseError("Unsupported source condition '{}'".format(source_name), self._previous().position)
 
         if not self._check("EOF"):
             token = self._current()
@@ -68,9 +64,6 @@ class Parser:
         conditions = []
         if field is not None:
             conditions.append(AstCondition(field, event_operator, event_value))
-        if source is not None:
-            conditions.append(AstCondition(source[0], source[1], source[2]))
-
         if not conditions:
             raise ParseError("Event '{}' requires at least one supported condition".format(event), len(self.text))
 
@@ -80,12 +73,18 @@ class Parser:
             description="DSL-generated detection rule.",
             event_type=event_type,
             conditions=conditions,
-            threshold=Threshold(count=threshold_value, window_seconds=window_seconds),
+            threshold=Threshold(
+                count=threshold_value, window_seconds=window_seconds, operator=operator
+            ),
         )
 
     @staticmethod
     def _time_to_seconds(amount: int, unit: str) -> int:
-        return amount * {"ms": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
+        if unit == "ms":
+            if amount % 1000:
+                raise ParseError("Time windows must be whole seconds")
+            return amount // 1000
+        return amount * {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
 
     def _accept(self, kind: str, value: object = None) -> Token:
         token = self._current()
