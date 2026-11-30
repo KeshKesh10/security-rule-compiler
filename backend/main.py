@@ -4,12 +4,14 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from .compiler import compile_rule
+from .lexer import LexerError
 from .models import (
     DetectionRule,
     SimulationMetrics,
     SimulationRequest,
     ValidationResponse,
 )
+from .parser import ParseError, parse_rule
 from .semantic import validate_rule
 from .simulator import sample_logs, simulate
 
@@ -26,6 +28,56 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
 )
+
+
+@app.post("/api/rules/dsl/validate")
+def validate_dsl(request: Dict[str, str]):
+    rule_text = request.get("rule", "")
+    try:
+        ast_rule = parse_rule(rule_text)
+    except (LexerError, ParseError) as error:
+        return {
+            "valid": False,
+            "ast": None,
+            "sigma": None,
+            "errors": [{"code": "syntax_error", "field": "rule", "message": str(error)}],
+        }
+
+    backend_rule = DetectionRule.model_validate(ast_rule.to_dict())
+    errors = validate_rule(backend_rule)
+    return {
+        "valid": not errors,
+        "ast": ast_rule.to_dict(),
+        "sigma": None,
+        "errors": [error.model_dump() for error in errors],
+    }
+
+
+@app.post("/api/rules/dsl/compile")
+def compile_dsl(request: Dict[str, str]):
+    rule_text = request.get("rule", "")
+    try:
+        ast_rule = parse_rule(rule_text)
+    except (LexerError, ParseError) as error:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "DSL syntax error.",
+                "errors": [{"code": "syntax_error", "field": "rule", "message": str(error)}],
+            },
+        )
+
+    backend_rule = DetectionRule.model_validate(ast_rule.to_dict())
+    errors = validate_rule(backend_rule)
+    if errors:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "Rule failed semantic validation.",
+                "errors": [error.model_dump() for error in errors],
+            },
+        )
+    return {"ast": ast_rule.to_dict(), "sigma": compile_rule(backend_rule)}
 
 
 @app.post("/api/rules/validate", response_model=ValidationResponse)

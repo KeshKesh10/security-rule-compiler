@@ -1,0 +1,57 @@
+import pytest
+
+from backend.ast_nodes import DetectionRule
+from backend.lexer import LexerError, lex
+from backend.parser import ParseError, parse_rule
+
+
+def test_lexer_recognizes_example():
+    tokens = lex("alert on ssh_failed_login count > 5 within 60s from external_ip")
+    kinds = [token.kind for token in tokens]
+    assert kinds[:7] == ["KEYWORD", "KEYWORD", "IDENTIFIER", "KEYWORD", "OP", "NUMBER", "KEYWORD"]
+    assert tokens[7].kind == "TIME"
+    assert tokens[7].value == (60, "s")
+
+
+def test_lexer_rejects_unexpected_character():
+    with pytest.raises(LexerError, match="Unexpected character"):
+        lex("alert on ssh_failed_login $ count")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "alert on ssh_failed_login count > 5 within 60s",
+        "alert on ssh_failed_login count >= 10 within 5m from external_ip",
+        "alert on network_connection count < 3 within 2h",
+    ],
+)
+def test_parser_accepts_valid_inputs(text):
+    rule = parse_rule(text)
+    assert isinstance(rule, DetectionRule)
+    assert rule.event_type
+    assert rule.conditions
+    assert rule.threshold.count > 0
+
+
+def test_parser_creates_expected_ssh_ast():
+    rule = parse_rule("alert on ssh_failed_login count > 5 within 60s from external_ip")
+    data = rule.to_dict()
+    assert data["event_type"] == "authentication"
+    assert data["threshold"] == {"count": 5, "window_seconds": 60}
+    assert {condition["field"] for condition in data["conditions"]} == {"Status", "SourceIp"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "detect ssh_failed_login count > 5",
+        "alert on unknown_event count > 5 within 60s",
+        "alert on ssh_failed_login count 5 within 60s",
+        "alert on ssh_failed_login count > five within 60s",
+        "alert on ssh_failed_login count > 5 within 60s from nowhere",
+    ],
+)
+def test_parser_rejects_invalid_syntax(text):
+    with pytest.raises((ParseError, LexerError)):
+        parse_rule(text)
