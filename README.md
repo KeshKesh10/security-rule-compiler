@@ -85,3 +85,59 @@ The Sigma output uses a limited Windows log-source mapping and supports only
 the fields/operators listed above. Correlation counts are not grouped by a
 field. The simulator operates only on caller-supplied or bundled synthetic
 logs and must not be interpreted as production monitoring.
+
+## Detection DSL
+
+The parser is a dependency-free recursive-descent implementation in
+`backend/lexer.py` and `backend/parser.py`. It produces
+`backend/ast_nodes.py` dataclasses and maps that AST to Rakesh's Pydantic
+backend contract.
+
+```ebnf
+rule       ::= "alert" "on" event_id "count" comparison integer "within" time_window ["from" source] EOF
+comparison ::= ">" | ">=" | "<" | "<=" | "=" | "!="
+event_id   ::= "ssh_failed_login" | "network_connection" | "process_creation" | "file_access"
+time_window ::= integer ("ms" | "s" | "m" | "h" | "d")
+source     ::= "external_ip" | "internal_ip"
+integer    ::= digit+
+```
+
+Supported examples:
+
+```text
+alert on ssh_failed_login count > 5 within 60s from external_ip
+alert on ssh_failed_login count >= 10 within 5m
+alert on network_connection count < 3 within 2h
+```
+
+The parser rejects unknown event identifiers, unsupported operators, missing
+keywords, missing thresholds, invalid time units, unsupported sources, lexer
+characters, and trailing tokens. Semantic validation remains in
+`backend/semantic.py`, as agreed with the backend.
+
+Parser AST example:
+
+```json
+{
+  "name": "Detect ssh failed login",
+  "description": "DSL-generated detection rule.",
+  "event_type": "authentication",
+  "conditions": [
+    {"field": "Status", "operator": "eq", "value": "failure"},
+    {"field": "SourceIp", "operator": "cidr", "value": "0.0.0.0/0"}
+  ],
+  "threshold": {"count": 5, "window_seconds": 60}
+}
+```
+
+Run the language tests with `pytest tests/test_language.py`.
+
+## DSL API integration
+
+- `POST /api/rules/dsl/validate` with `{"rule": "..."}`
+- `POST /api/rules/dsl/compile` with `{"rule": "..."}`
+
+Validation returns `valid`, `ast`, `sigma`, and structured `errors`. Compile
+returns `ast` and generated Sigma YAML or a structured 422 response. The AST
+JSON contract remains the interface used by Rakesh's semantic analyzer and
+Sigma compiler.
