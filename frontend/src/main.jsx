@@ -16,6 +16,17 @@ function ErrorList({ errors }) {
   );
 }
 
+function WarningList({ warnings }) {
+  if (!warnings?.length) return null;
+  return (
+    <div className="feedback feedback-warning" role="status">
+      {warnings.map((warning, index) => (
+        <p key={index}><strong>Warning:</strong> {warning.message} {warning.hint}</p>
+      ))}
+    </div>
+  );
+}
+
 function Metric({ label, value }) {
   return (
     <div className="metric">
@@ -50,7 +61,7 @@ function App() {
       setRule(lastAttempt.output);
       setAst(result.ast);
       setSigma(result.sigma);
-      setValidation({ valid: true, errors: [] });
+      setValidation({ valid: true, errors: [], warnings: result.warnings });
     } catch (error) {
       setRequestError(error.message);
     } finally { setLoading(""); }
@@ -76,7 +87,7 @@ function App() {
     try {
       const result = await compileDsl(rule);
       setSigma(result.sigma || ""); setAst(result.ast || null);
-      setValidation({ valid: true, errors: [] });
+      setValidation({ valid: true, errors: [], warnings: result.warnings });
     } catch (error) {
       setRequestError(error.message);
       setSigma(""); setAst(null); setMetrics(null); setValidation(null);
@@ -187,6 +198,7 @@ function App() {
                   </div>
                 )}
                 <ErrorList errors={validation?.errors} />
+                <WarningList warnings={validation?.warnings} />
                 {requestError && <ErrorList errors={[{ field: "Request", message: requestError }]} />}
               </div>
 

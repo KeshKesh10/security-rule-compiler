@@ -1,4 +1,4 @@
-from typing import Dict, List
+from typing import Any, Dict, List
 
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
@@ -16,13 +16,13 @@ from .gemini import (
 from .lexer import LexerError
 from .models import (
     DetectionRule,
-    SimulationMetrics,
     SimulationRequest,
+    SimulationResponse,
     ValidationIssue,
     ValidationResponse,
 )
 from .parser import ParseError, parse_rule
-from .semantic import validate_rule
+from .semantic import management_warnings, validate_rule
 from .simulator import sample_logs, simulate
 
 app = FastAPI(title="Security Rule Compiler API", version="0.1.0")
@@ -80,6 +80,7 @@ def validate_dsl(request: Dict[str, str]):
             "ast": None,
             "sigma": None,
             "errors": [syntax_issue(error)],
+            "warnings": [],
         }
 
     backend_rule = DetectionRule.model_validate(ast_rule.to_dict())
@@ -89,6 +90,7 @@ def validate_dsl(request: Dict[str, str]):
         "ast": ast_rule.to_dict(),
         "sigma": None,
         "errors": [error.model_dump() for error in errors],
+        "warnings": [warning.model_dump() for warning in management_warnings(backend_rule)] if not errors else [],
     }
 
 
@@ -116,13 +118,20 @@ def compile_dsl(request: Dict[str, str]):
                 "errors": [error.model_dump() for error in errors],
             },
         )
-    return {"ast": ast_rule.to_dict(), "sigma": compile_rule(backend_rule)}
+    return {
+        "ast": ast_rule.to_dict(),
+        "sigma": compile_rule(backend_rule),
+        "warnings": [warning.model_dump() for warning in management_warnings(backend_rule)],
+    }
 
 
 @app.post("/api/rules/validate", response_model=ValidationResponse)
 def validate(rule: DetectionRule) -> ValidationResponse:
     errors = validate_rule(rule)
-    return ValidationResponse(valid=not errors, errors=errors)
+    return ValidationResponse(
+        valid=not errors, errors=errors,
+        warnings=management_warnings(rule) if not errors else [],
+    )
 
 
 @app.post("/api/rules/generate", response_model=GenerationResult)
@@ -134,7 +143,7 @@ def generate_detection_rule(request: GenerationRequest) -> GenerationResult:
 
 
 @app.post("/api/rules/compile")
-def compile_detection_rule(rule: DetectionRule) -> Dict[str, str]:
+def compile_detection_rule(rule: DetectionRule) -> Dict[str, Any]:
     errors = validate_rule(rule)
     if errors:
         raise HTTPException(
@@ -144,11 +153,14 @@ def compile_detection_rule(rule: DetectionRule) -> Dict[str, str]:
                 "errors": [error.model_dump() for error in errors],
             },
         )
-    return {"sigma": compile_rule(rule)}
+    return {
+        "sigma": compile_rule(rule),
+        "warnings": [warning.model_dump() for warning in management_warnings(rule)],
+    }
 
 
-@app.post("/api/rules/simulate", response_model=SimulationMetrics)
-def simulate_detection_rule(request: SimulationRequest) -> SimulationMetrics:
+@app.post("/api/rules/simulate", response_model=SimulationResponse)
+def simulate_detection_rule(request: SimulationRequest) -> SimulationResponse:
     errors = validate_rule(request.rule)
     if errors:
         raise HTTPException(
@@ -159,7 +171,10 @@ def simulate_detection_rule(request: SimulationRequest) -> SimulationMetrics:
             },
         )
     logs = request.logs if request.logs is not None else sample_logs()
-    return simulate(request.rule, logs)
+    return SimulationResponse(
+        **simulate(request.rule, logs).model_dump(),
+        warnings=management_warnings(request.rule),
+    )
 
 
 @app.get("/api/logs/sample")

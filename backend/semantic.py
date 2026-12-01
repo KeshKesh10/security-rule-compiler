@@ -31,6 +31,7 @@ EVENT_FIELDS: Dict[str, Set[str]] = {
     "file_access": {"TargetFilename", "Image", "User", "Accesses"},
 }
 IP_FIELDS = {"SourceIp", "DestinationIp"}
+LAB_MANAGEMENT_NETWORK = ipaddress.IPv4Network("10.10.0.0/24")
 NUMERIC_FIELDS = {"SourcePort", "DestinationPort", "ProcessId", "LogonType"}
 NUMERIC_OPERATORS = {"eq", "neq", "in", "gt", "gte", "lt", "lte"}
 STRING_OPERATORS = {"eq", "neq", "in", "contains", "startswith", "endswith"}
@@ -103,6 +104,42 @@ def validate_rule(rule: DetectionRule) -> List[ValidationIssue]:
                 )
             )
     return issues
+
+
+def management_warnings(rule: DetectionRule) -> List[ValidationIssue]:
+    """Assess IP fields on a rule that has already passed semantic validation."""
+    matching_fields = []
+    for field in sorted(EVENT_FIELDS[rule.event_type] & IP_FIELDS):
+        possible_addresses = set(LAB_MANAGEMENT_NETWORK)
+        for condition in rule.conditions:
+            if condition.field != field:
+                continue
+            if condition.operator == "cidr":
+                values = condition.value if isinstance(condition.value, list) else [condition.value]
+                networks = [ipaddress.ip_network(str(value), strict=False) for value in values]
+                possible_addresses = {
+                    address for address in possible_addresses
+                    if any(address in network for network in networks)
+                }
+            elif condition.operator == "eq":
+                possible_addresses.intersection_update({ipaddress.ip_address(str(condition.value))})
+            elif condition.operator == "neq":
+                possible_addresses.discard(ipaddress.ip_address(str(condition.value)))
+        if possible_addresses:
+            matching_fields.append(field)
+
+    if not matching_fields:
+        return []
+    return [ValidationIssue(
+        phase="semantic",
+        error_code="protected_management_network",
+        code="protected_management_network",
+        field=", ".join(matching_fields),
+        message="This rule may match the synthetic management network {} via {}.".format(
+            LAB_MANAGEMENT_NETWORK, ", ".join(matching_fields)
+        ),
+        hint="Review the rule's IP scope before using it. This warning does not block compilation.",
+    )]
 
 
 def _validate_operator_value(

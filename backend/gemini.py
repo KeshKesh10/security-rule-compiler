@@ -17,7 +17,7 @@ from .compiler import compile_rule
 from .lexer import LexerError
 from .models import DetectionRule, ValidationIssue
 from .parser import EVENT_MAP, ParseError, parse_rule
-from .semantic import EVENT_FIELDS, validate_rule
+from .semantic import EVENT_FIELDS, management_warnings, validate_rule
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +73,7 @@ class GenerationResult(BaseModel):
     sigma: Optional[str]
     attempts: List[GenerationAttempt]
     repair_attempts: int
+    warnings: List[ValidationIssue] = Field(default_factory=list)
 
 
 class GeminiConfigurationError(RuntimeError):
@@ -267,4 +268,5 @@ def generate_rule(request: GenerationRequest) -> GenerationResult:
         sigma=sigma,
         attempts=attempts,
         repair_attempts=max(0, len(attempts) - 1),
+        warnings=management_warnings(last_rule) if last_rule is not None else [],
     )

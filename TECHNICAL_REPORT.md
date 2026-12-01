@@ -28,8 +28,13 @@ whole-second windows and optional synthetic IPv4 source categories. This keeps
 parsing and Sigma generation manageable but cannot represent arbitrary
 security requests or response actions. Source classification uses RFC 1918
 as internal and its IPv4 complement as external, not global routability. There
-is no configured protected-management network policy. Wildcard-only values
-and whole-family CIDRs are rejected, but other broad detections can still pass.
+is a fictional protected-management range, `10.10.0.0/24`. For valid rules,
+the analyzer warns when a supported source or destination IP field could
+include that range, including when the field is unconstrained. The warning
+does not block compilation, generation or simulation. Events without supported
+IP fields cannot be assessed against this policy; it does not protect a real
+network or block traffic. Wildcard-only values and whole-family CIDRs are
+rejected, but other broad detections can still pass.
 
 The `ssh_failed_login` event maps to an authentication failure, not a verified
 SSH-specific log source. Process and file events have minimal conditions.
@@ -69,7 +74,7 @@ the repair loop has been tested with mocks, but a successful live repair has
 not yet been demonstrated.
 
 A resumed live Vertex benchmark using `gemini-3.5-flash` completed all 90
-case/mode combinations:
+case/mode combinations before the management-warning policy was added:
 
 | Mode | Initial syntax pass | Initial semantic catches | Task accuracy | Compile rate |
 | --- | --- | --- | --- | --- |

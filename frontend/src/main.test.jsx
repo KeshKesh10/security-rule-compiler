@@ -77,6 +77,39 @@ test("generating a verified rule displays the DSL, AST, and Sigma", async () => 
   expect(screen.queryByText("Generated AST")).toBeNull();
 });
 
+test.each(["validate", "compile", "generate"])(
+  "%s shows the non-blocking management warning and clears it when edited",
+  async (action) => {
+    document.body.innerHTML = '<div id="root"></div>';
+    const warning = {
+      message: "This rule may match the synthetic management network 10.10.0.0/24.",
+      hint: "Review the rule's IP scope before using it.",
+    };
+    const ast = { name: "test", event_type: "network_connection" };
+    vi.stubGlobal("fetch", vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        valid: true, verified: true, ast, sigma: "title: rule",
+        warnings: [warning], attempts: [{ output: "generated rule", errors: [] }],
+      }),
+    })));
+    await import("./main");
+    if (action === "generate") {
+      fireEvent.change(await screen.findByRole("textbox", { name: "Generation request" }), {
+        target: { value: "Detect network events" },
+      });
+    }
+    const button = { validate: "Validate", compile: "Compile Sigma", generate: "Generate rule" }[action];
+    fireEvent.click(await screen.findByRole("button", { name: button }));
+    await screen.findByText(/synthetic management network 10\.10\.0\.0\/24/);
+    expect(screen.getByText("Validation successful. Rule is supported and ready for compilation.")).toBeTruthy();
+    fireEvent.change(screen.getByRole("textbox", { name: "Detection rule" }), {
+      target: { value: "modified" },
+    });
+    expect(screen.queryByText(/synthetic management network 10\.10\.0\.0\/24/)).toBeNull();
+  },
+);
+
 test.each(["unverified", "service error"])(
   "generation %s clears old results and displays the error",
   async (failure) => {

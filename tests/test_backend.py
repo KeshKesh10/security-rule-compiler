@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from backend.compiler import compile_rule
 from backend.main import app
 from backend.models import DetectionRule, LogEntry
-from backend.semantic import validate_rule
+from backend.semantic import management_warnings, validate_rule
 from backend.simulator import simulate
 
 client = TestClient(app)
@@ -51,6 +51,75 @@ def rule(**overrides):
 
 def test_semantic_validation_accepts_supported_ip_range():
     assert validate_rule(rule()) == []
+
+
+@pytest.mark.parametrize(
+    ("conditions", "expected_fields"),
+    [
+        ([{"field": "Protocol", "operator": "eq", "value": "TCP"}], "DestinationIp, SourceIp"),
+        ([{"field": "SourceIp", "operator": "cidr", "value": "10.10.0.0/25"}], "DestinationIp, SourceIp"),
+        ([{"field": "SourceIp", "operator": "eq", "value": "10.10.0.7"}], "DestinationIp, SourceIp"),
+        ([{"field": "SourceIp", "operator": "cidr", "value": "203.0.113.0/24"}], "DestinationIp"),
+        ([
+            {"field": "SourceIp", "operator": "cidr", "value": ["10.11.0.0/16", "2001:db8::/32"]},
+            {"field": "DestinationIp", "operator": "eq", "value": "203.0.113.7"},
+        ], None),
+        ([
+            {"field": "SourceIp", "operator": "cidr", "value": "10.10.0.7/32"},
+            {"field": "SourceIp", "operator": "neq", "value": "10.10.0.7"},
+            {"field": "DestinationIp", "operator": "eq", "value": "2001:db8::1"},
+        ], None),
+    ],
+)
+def test_management_warning_respects_ip_scope(conditions, expected_fields):
+    candidate = rule(conditions=conditions)
+    assert validate_rule(candidate) == []
+    warnings = management_warnings(candidate)
+    if expected_fields is None:
+        assert warnings == []
+    else:
+        assert len(warnings) == 1
+        assert warnings[0].error_code == "protected_management_network"
+        assert warnings[0].field == expected_fields
+        assert "10.10.0.0/24" in warnings[0].message
+
+
+def test_management_warning_ignores_events_without_ip_fields():
+    candidate = rule(
+        event_type="process_creation",
+        conditions=[{"field": "Image", "operator": "neq", "value": ""}],
+    )
+    assert management_warnings(candidate) == []
+
+
+def test_management_warning_is_non_blocking_across_api_routes():
+    dsl = "alert on network_connection count >= 2 within 5m from internal_ip"
+    validation = client.post("/api/rules/dsl/validate", json={"rule": dsl}).json()
+    assert validation["valid"] and not validation["errors"]
+    assert validation["warnings"][0]["error_code"] == "protected_management_network"
+    compiled = client.post("/api/rules/dsl/compile", json={"rule": dsl})
+    assert compiled.status_code == 200 and compiled.json()["sigma"]
+    assert compiled.json()["warnings"] == validation["warnings"]
+
+    ast = validation["ast"]
+    structured = client.post("/api/rules/validate", json=ast)
+    assert structured.status_code == 200 and structured.json()["valid"]
+    assert structured.json()["warnings"] == validation["warnings"]
+    compiled_ast = client.post("/api/rules/compile", json=ast)
+    assert compiled_ast.status_code == 200 and compiled_ast.json()["sigma"]
+    assert compiled_ast.json()["warnings"] == validation["warnings"]
+    simulation = client.post("/api/rules/simulate", json={"rule": ast, "logs": []})
+    assert simulation.status_code == 200
+    assert simulation.json()["warnings"] == validation["warnings"]
+
+
+def test_invalid_rules_are_still_rejected_with_management_policy():
+    candidate = rule(conditions=[{"field": "SourceIp", "operator": "cidr", "value": "0.0.0.0/0"}])
+    response = client.post("/api/rules/validate", json=candidate.model_dump(mode="json"))
+    assert not response.json()["valid"]
+    assert response.json()["warnings"] == []
+    assert response.json()["errors"][0]["error_code"] == "broad_condition"
+    assert client.post("/api/rules/compile", json=candidate.model_dump(mode="json")).status_code == 422
 
 
 @pytest.mark.parametrize(

@@ -82,6 +82,18 @@ def test_generation_modes_verify_before_returning_sigma(monkeypatch, mode, outpu
     result = gemini.generate_rule(gemini.GenerationRequest(prompt="Detect", mode=mode))
     assert result.verified and result.sigma and result.ast
     assert result.repair_attempts == 0
+    assert result.warnings[0].error_code == "protected_management_network"
+
+
+def test_generate_api_returns_non_blocking_management_warning(monkeypatch):
+    monkeypatch.setattr(
+        gemini, "_model_response",
+        lambda prompt, *, structured: (VALID_DSL, False, 4, 2),
+    )
+    response = TestClient(app).post("/api/rules/generate", json={"prompt": "Detect"})
+    assert response.status_code == 200
+    assert response.json()["verified"] and response.json()["sigma"]
+    assert response.json()["warnings"][0]["error_code"] == "protected_management_network"
 
 
 def test_vertex_schema_cache_and_token_usage(monkeypatch, tmp_path):

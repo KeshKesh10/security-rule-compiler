@@ -60,6 +60,7 @@ class ValidationIssue(BaseModel):
 class ValidationResponse(BaseModel):
     valid: bool
     errors: List[ValidationIssue]
+    warnings: List[ValidationIssue] = Field(default_factory=list)
 
 
 class LogEntry(BaseModel):
@@ -95,3 +96,7 @@ class SimulationMetrics(BaseModel):
     recall: float
     f1: float
     simulated: Literal[True] = True
+
+
+class SimulationResponse(SimulationMetrics):
+    warnings: List[ValidationIssue] = Field(default_factory=list)

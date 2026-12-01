@@ -79,6 +79,7 @@ h2 { color: #263b32; font-size: 18px; font-weight: 650; letter-spacing: -0.025em
 .feedback p + p { margin-top: 5px; }
 .feedback-success { color: #245c43; border-color: #cce4d0; background: #f0f8f1; }
 .feedback-error { color: #9c3d37; border-color: #ecd2cd; background: #fff6f4; }
+.feedback-warning { color: #795515; border-color: #e7d5a5; background: #fff9eb; }
 .ast-details { margin-top: 16px; color: #4a6556; font-size: 12px; }
 .ast-details summary { cursor: pointer; font-weight: 650; }
 .ast-details pre { max-height: 260px; overflow: auto; margin-top: 10px; padding: 12px; border-radius: 7px; background: #f5f7f4; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }

@@ -99,6 +99,10 @@ limited to 1–86400 seconds. The threshold `operator` can be `gt`, `gte`,
   and displays the generated DSL, AST, Sigma, or validation diagnostics.
 - `GET /api/logs/sample`: returns the sample labeled logs.
 
+Validation, compilation, generation and simulation responses include a
+`warnings` list for valid rules. Warnings are non-blocking and separate from
+validation errors; the frontend displays them alongside the rule.
+
 Example validation request:
 
 ```sh
@@ -186,9 +190,17 @@ requests.
 
 `internal_ip` means the RFC 1918 IPv4 ranges in this synthetic lab;
 `external_ip` is their IPv4 complement, including reserved and non-public
-addresses. Neither category covers IPv6. No protected management ranges are
-configured or enforced; define an actual policy before using this outside the
-lab. The broad-rule checks reject wildcard-only patterns and CIDRs covering an
+addresses. Neither category covers IPv6. The fictional management network is
+`10.10.0.0/24`. Valid rules receive a non-blocking warning when any supported
+source or destination IP field could match this range, including when that
+field is unconstrained. IP conditions on the same field are considered
+together; a field restricted to disjoint addresses does not trigger a warning.
+Events without supported IP fields cannot be assessed by this policy. The
+range is a fixed lab example, not protection for a real network; no traffic
+is blocked. Python callers using `compile_rule` directly must call
+`management_warnings` on a validated rule to obtain warnings.
+
+The broad-rule checks reject wildcard-only patterns and CIDRs covering an
 entire IP family, but do not establish that every accepted rule is selective.
 The DSL's `ssh_failed_login` maps to authentication events with `Status` equal
 to `failure`; it does not verify SSH specifically. Process and file DSL
