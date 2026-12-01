@@ -1,0 +1,2 @@
+-r ../requirements.txt
+pysigma>=2.2,<3

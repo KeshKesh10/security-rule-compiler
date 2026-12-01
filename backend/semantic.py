@@ -37,7 +37,24 @@ STRING_OPERATORS = {"eq", "neq", "in", "contains", "startswith", "endswith"}
 
 
 def _issue(code: str, field: str, message: str) -> ValidationIssue:
-    return ValidationIssue(code=code, field=field, message=message)
+    hints = {
+        "unsupported_event_type": "Choose a supported event type.",
+        "unsupported_field": "Choose a field supported for this event type.",
+        "invalid_threshold": "Use a positive count.",
+        "invalid_time_window": "Choose a window between 1 second and 1 day.",
+        "invalid_ip": "Supply a valid IPv4 or IPv6 address.",
+        "invalid_cidr": "Supply a valid IPv4 or IPv6 network in CIDR notation.",
+        "broad_condition": "Use a specific value or a narrower network.",
+        "contradictory_conditions": "Remove or correct conflicting conditions.",
+    }
+    return ValidationIssue(
+        phase="semantic",
+        error_code=code,
+        code=code,
+        field=field,
+        message=message,
+        hint=hints.get(code, "Choose a supported operator and value for this field."),
+    )
 
 
 def validate_rule(rule: DetectionRule) -> List[ValidationIssue]:
@@ -68,6 +85,7 @@ def validate_rule(rule: DetectionRule) -> List[ValidationIssue]:
             )
             if condition.field in IP_FIELDS:
                 _validate_ip_condition(condition.operator, condition.value, index, issues)
+            _validate_broad_condition(condition.operator, condition.value, index, issues)
 
         _validate_contradictions(rule, issues)
 
@@ -162,11 +180,13 @@ def _validate_ip_condition(
 ) -> None:
     field_path = "conditions[{}].value".format(index)
     if operator == "cidr":
-        if not isinstance(value, str):
-            issues.append(_issue("invalid_cidr", field_path, "CIDR must be a string."))
+        values = value if isinstance(value, list) else [value]
+        if not values or any(not isinstance(item, str) for item in values):
+            issues.append(_issue("invalid_cidr", field_path, "CIDR must be a string or a non-empty list of strings."))
             return
         try:
-            ipaddress.ip_network(value, strict=False)
+            for item in values:
+                ipaddress.ip_network(item, strict=False)
         except ValueError:
             issues.append(_issue("invalid_cidr", field_path, "Value must be a valid IP network."))
         return
@@ -186,6 +206,47 @@ def _validate_ip_condition(
             "IP fields support only eq, neq, and cidr operators.",
         )
     )
+
+
+def _validate_broad_condition(
+    operator: str, value: object, index: int, issues: List[ValidationIssue]
+) -> None:
+    values = value if isinstance(value, list) else [value]
+    networks = []
+    for item in values:
+        if operator == "cidr" and isinstance(item, str):
+            try:
+                network = ipaddress.ip_network(item, strict=False)
+            except ValueError:
+                continue
+            networks.append(network)
+            if network.prefixlen == 0:
+                issues.append(
+                    _issue("broad_condition", "conditions[{}].value".format(index),
+                           "A network covering an entire IP address family is too broad.")
+                )
+                return
+        if isinstance(item, str) and operator in {
+            "eq", "in", "contains", "startswith", "endswith"
+        }:
+            if (item and not item.strip("*?")) or (
+                not item and operator in {"contains", "startswith", "endswith"}
+            ):
+                issues.append(
+                    _issue("broad_condition", "conditions[{}].value".format(index),
+                           "An empty or wildcard-only pattern is too broad.")
+                )
+                return
+    for version in (4, 6):
+        same_version = [network for network in networks if network.version == version]
+        if same_version and any(
+            network.prefixlen == 0 for network in ipaddress.collapse_addresses(same_version)
+        ):
+            issues.append(
+                _issue("broad_condition", "conditions[{}].value".format(index),
+                       "The networks together cover an entire IP address family.")
+            )
+            return
 
 
 def _validate_contradictions(

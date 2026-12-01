@@ -1,16 +1,16 @@
 import { StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
-import { compileDsl, getSampleLogs, simulateRule, validateDsl } from "./api";
+import { compileDsl, generateRule, getSampleLogs, simulateRule, validateDsl } from "./api";
 
 const EXAMPLE = "alert on network_connection count >= 2 within 5m";
 
 function ErrorList({ errors }) {
   if (!errors?.length) return null;
   return (
-    <div className="rounded-lg border border-red-900/70 bg-red-950/40 p-3 text-sm text-red-200">
+    <div className="feedback feedback-error" role="alert">
       {errors.map((error, index) => (
-        <p key={index}><span className="font-semibold">{error.field || error.code}:</span> {error.message}</p>
+        <p key={index}><strong>{error.field || error.code}:</strong> {error.message}</p>
       ))}
     </div>
   );
@@ -18,15 +18,16 @@ function ErrorList({ errors }) {
 
 function Metric({ label, value }) {
   return (
-    <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-4">
-      <p className="text-xs uppercase tracking-wider text-slate-500">{label}</p>
-      <p className="mt-1 text-2xl font-semibold text-slate-100">{value}</p>
+    <div className="metric">
+      <p className="metric-label">{label}</p>
+      <p className="metric-value">{value}</p>
     </div>
   );
 }
 
 function App() {
   const [rule, setRule] = useState(EXAMPLE);
+  const [prompt, setPrompt] = useState("");
   const [validation, setValidation] = useState(null);
   const [sigma, setSigma] = useState("");
   const [ast, setAst] = useState(null);
@@ -34,6 +35,26 @@ function App() {
   const [sampleLogs, setSampleLogs] = useState([]);
   const [loading, setLoading] = useState("");
   const [requestError, setRequestError] = useState("");
+
+  async function generate() {
+    setLoading("generate"); setRequestError("");
+    setValidation(null); setSigma(""); setAst(null); setMetrics(null);
+    try {
+      const result = await generateRule(prompt.trim());
+      const lastAttempt = result.attempts?.slice(-1)[0];
+      if (!result.verified || !result.ast || !result.sigma || !lastAttempt?.output) {
+        setValidation({ valid: false, errors: lastAttempt?.errors || [] });
+        setRequestError("Generation did not produce a verified rule.");
+        return;
+      }
+      setRule(lastAttempt.output);
+      setAst(result.ast);
+      setSigma(result.sigma);
+      setValidation({ valid: true, errors: [] });
+    } catch (error) {
+      setRequestError(error.message);
+    } finally { setLoading(""); }
+  }
 
   async function validate() {
     setLoading("validate"); setRequestError("");
@@ -98,87 +119,174 @@ function App() {
   }
 
   return (
-    <main className="min-h-screen bg-[#07111f] text-slate-200">
-      <header className="border-b border-slate-800 bg-slate-950/80 px-6 py-4">
-        <h1 className="text-lg font-semibold text-white">Security Detection Rule Compiler</h1>
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none">
+                <path d="M12 3 19 6v5c0 4.2-2.7 7.7-7 10-4.3-2.3-7-5.8-7-10V6l7-3Z" stroke="currentColor" strokeWidth="1.5" />
+                <path d="m9 12 2 2 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </span>
+            <span className="brand-name">Security Rule Compiler</span>
+          </div>
+          <span className="topbar-label">Detection workspace <span aria-hidden="true">/</span> Sigma</span>
+        </div>
       </header>
 
-      <div className="mx-auto grid max-w-7xl gap-5 p-5 lg:grid-cols-2">
-        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-slate-400">Detection rule editor</h2>
-          <textarea
-            value={rule}
-            onChange={(event) => updateRule(event.target.value)}
-            disabled={Boolean(loading)}
-            rows={6}
-            className="w-full resize-y rounded-lg border border-slate-700 bg-slate-950 p-4 font-mono text-sm text-cyan-100 outline-none focus:border-cyan-600"
-            aria-label="Detection rule"
-          />
-          <div className="mt-3 flex gap-2">
-            <button disabled={loading} onClick={validate} className="rounded-md border border-slate-700 px-4 py-2 text-sm hover:bg-slate-800 disabled:opacity-50">
-              {loading === "validate" ? "Validating..." : "Validate"}
-            </button>
-            <button disabled={loading} onClick={compile} className="rounded-md bg-cyan-700 px-4 py-2 text-sm font-semibold text-white hover:bg-cyan-600 disabled:opacity-50">
-              {loading === "compile" ? "Compiling..." : "Compile Sigma"}
-            </button>
+      <main className="workspace">
+        <div className="page-intro">
+          <div>
+            <p className="eyebrow">Detection workspace</p>
+            <h1>Build a detection rule.</h1>
+            <p className="page-description">Write a rule, check it, and turn it into Sigma YAML.</p>
+          </div>
+          <div className="workflow-note" aria-label="Workflow">
+            <span>01 <b>Write</b></span><i aria-hidden="true" />
+            <span>02 <b>Compile</b></span><i aria-hidden="true" />
+            <span>03 <b>Test</b></span>
+          </div>
+        </div>
+
+        <div className="workspace-grid">
+          <div className="input-column">
+            <section className="panel rule-panel" aria-labelledby="rule-heading">
+              <div className="panel-heading">
+                <div>
+                  <p className="section-kicker">01 / INPUT</p>
+                  <h2 id="rule-heading">Detection rule editor</h2>
+                  <p className="section-description">Enter a rule using the supported detection language.</p>
+                </div>
+                <span className="format-tag">DSL</span>
+              </div>
+              <label className="field-label" htmlFor="rule-input">Rule</label>
+              <textarea
+                id="rule-input"
+                value={rule}
+                onChange={(event) => updateRule(event.target.value)}
+                disabled={Boolean(loading)}
+                rows={5}
+                className="input-field code-input"
+                aria-label="Detection rule"
+                spellCheck={false}
+              />
+              <div className="action-row">
+                <button disabled={loading} onClick={compile} className="button button-primary">
+                  {loading === "compile" ? "Compiling..." : "Compile Sigma"}
+                </button>
+                <button disabled={loading} onClick={validate} className="button button-secondary">
+                  {loading === "validate" ? "Validating..." : "Validate"}
+                </button>
+              </div>
+
+              <div className="feedback-stack" aria-live="polite">
+                {validation && (
+                  <div className={`feedback ${validation.valid ? "feedback-success" : "feedback-error"}`}>
+                    {validation.valid ? "Validation successful. Rule is supported and ready for compilation." : "Validation failed."}
+                  </div>
+                )}
+                <ErrorList errors={validation?.errors} />
+                {requestError && <ErrorList errors={[{ field: "Request", message: requestError }]} />}
+              </div>
+
+              {ast && (
+                <details className="ast-details">
+                  <summary>Generated AST</summary>
+                  <pre>{JSON.stringify(ast, null, 2)}</pre>
+                </details>
+              )}
+            </section>
+
+            <section className="panel generate-panel" aria-labelledby="generate-heading">
+              <div className="panel-heading">
+                <div>
+                  <p className="section-kicker">OPTIONAL / GEMINI</p>
+                  <h2 id="generate-heading">Start with a description</h2>
+                  <p className="section-description">Generate a draft, then review it in the editor.</p>
+                </div>
+              </div>
+              <label className="field-label" htmlFor="generation-request">What would you like to detect?</label>
+              <textarea
+                id="generation-request"
+                value={prompt}
+                onChange={(event) => setPrompt(event.target.value)}
+                disabled={Boolean(loading)}
+                rows={3}
+                maxLength={4000}
+                className="input-field prompt-input"
+                aria-label="Generation request"
+                placeholder="For example, detect repeated network connections"
+              />
+              <div className="generate-footer">
+                <button disabled={Boolean(loading) || !prompt.trim()} onClick={generate} className="button button-secondary">
+                  {loading === "generate" ? "Generating..." : "Generate rule"}
+                </button>
+                <p>Requests may incur charges. Review the result; validation cannot confirm your intent.</p>
+              </div>
+            </section>
           </div>
 
-          {validation && (
-            <div className={`mt-4 rounded-lg border p-3 text-sm ${validation.valid ? "border-emerald-900 bg-emerald-950/40 text-emerald-200" : "border-red-900 bg-red-950/40 text-red-200"}`}>
-              {validation.valid ? "Validation successful. Rule is supported and ready for compilation." : "Validation failed."}
+          <section className="panel output-panel" aria-labelledby="output-heading">
+            <div className="panel-heading">
+              <div>
+                <p className="section-kicker">02 / OUTPUT</p>
+                <h2 id="output-heading">Compiled Sigma YAML</h2>
+                <p className="section-description">Your compiled rule appears here after validation.</p>
+              </div>
+              {sigma && <button onClick={copyYaml} className="copy-button">Copy YAML</button>}
             </div>
-          )}
-          <div className="mt-3"><ErrorList errors={validation?.errors} /></div>
-          {requestError && <div className="mt-3"><ErrorList errors={[{ field: "Request", message: requestError }]} /></div>}
-
-          {ast && (
-            <details className="mt-4 rounded-lg border border-slate-800 p-3">
-              <summary className="cursor-pointer text-sm text-slate-300">Generated AST</summary>
-              <pre className="mt-3 overflow-auto text-xs text-slate-400">{JSON.stringify(ast, null, 2)}</pre>
-            </details>
-          )}
-        </section>
-
-        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-400">Compiled Sigma YAML</h2>
-            {sigma && <button onClick={copyYaml} className="text-xs text-cyan-400 hover:text-cyan-300">Copy YAML</button>}
-          </div>
-          <pre className="min-h-52 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-4 font-mono text-xs leading-5 text-slate-300">
-            {sigma || "Validated output will appear here."}
-          </pre>
-        </section>
-
-        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-slate-400">Log simulation</h2>
-          <div className="flex gap-2">
-            <button disabled={loading} onClick={loadSampleLogs} className="rounded-md border border-slate-700 px-4 py-2 text-sm hover:bg-slate-800">
-              {loading === "logs" ? "Loading..." : "Load sample logs"}
-            </button>
-            <button disabled={loading} onClick={runSimulation} className="rounded-md border border-cyan-800 px-4 py-2 text-sm text-cyan-300 hover:bg-cyan-950">
-              {loading === "simulate" ? "Running..." : "Run simulation"}
-            </button>
-          </div>
-          {sampleLogs.length > 0 && <p className="mt-3 text-sm text-slate-400">Loaded {sampleLogs.length} labeled sample entries.</p>}
-        </section>
-
-        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-slate-400">Detection performance</h2>
-          {metrics ? (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <Metric label="True positives" value={metrics.true_positives} />
-              <Metric label="False positives" value={metrics.false_positives} />
-              <Metric label="False negatives" value={metrics.false_negatives} />
-              <Metric label="True negatives" value={metrics.true_negatives} />
-              <Metric label="Precision" value={metrics.precision.toFixed(3)} />
-              <Metric label="Recall" value={metrics.recall.toFixed(3)} />
-              <Metric label="F1 score" value={metrics.f1.toFixed(3)} />
-              <Metric label="Total logs" value={metrics.total_logs} />
+            <div className="output-window">
+              <div className="output-bar">
+                <span>rule.yml</span>
+                <span>{sigma ? "Compiled" : "Awaiting compilation"}</span>
+              </div>
+              <pre className={sigma ? "output-code" : "output-code output-empty"}>{sigma || "Validated output will appear here."}</pre>
             </div>
-          ) : <p className="text-sm text-slate-500">Run a simulation to display backend-calculated metrics.</p>}
+            <p className="output-caption">Output is validated before compilation. Review the rule before using it.</p>
+          </section>
+        </div>
+
+        <section className="panel simulation-panel" aria-labelledby="simulation-heading">
+          <div className="simulation-intro">
+            <div>
+              <p className="section-kicker">03 / TEST</p>
+              <h2 id="simulation-heading">Log simulation</h2>
+              <p className="section-description">Run the rule against bundled, labeled sample logs.</p>
+              <div className="action-row">
+                <button disabled={loading} onClick={runSimulation} className="button button-primary">
+                  {loading === "simulate" ? "Running..." : "Run simulation"}
+                </button>
+                <button disabled={loading} onClick={loadSampleLogs} className="button button-secondary">
+                  {loading === "logs" ? "Loading..." : "Load sample logs"}
+                </button>
+              </div>
+              {sampleLogs.length > 0 && <p className="sample-note">Loaded {sampleLogs.length} labeled sample entries.</p>}
+            </div>
+            <div className="sample-badge"><span aria-hidden="true" /> Synthetic data</div>
+          </div>
+          <div className="metrics-section">
+            <div className="metrics-heading">
+              <h3>Detection performance</h3>
+              <span>Sample results</span>
+            </div>
+            {metrics ? (
+              <div className="metrics-grid">
+                <Metric label="True positives" value={metrics.true_positives} />
+                <Metric label="False positives" value={metrics.false_positives} />
+                <Metric label="False negatives" value={metrics.false_negatives} />
+                <Metric label="True negatives" value={metrics.true_negatives} />
+                <Metric label="Precision" value={metrics.precision.toFixed(3)} />
+                <Metric label="Recall" value={metrics.recall.toFixed(3)} />
+                <Metric label="F1 score" value={metrics.f1.toFixed(3)} />
+                <Metric label="Total logs" value={metrics.total_logs} />
+              </div>
+            ) : <p className="metrics-empty">Run a simulation to display backend-calculated metrics.</p>}
+          </div>
         </section>
-      </div>
-    </main>
+        <footer className="footer-note">Security Rule Compiler <span aria-hidden="true">·</span> Results are based on synthetic sample data.</footer>
+      </main>
+    </div>
   );
 }
 

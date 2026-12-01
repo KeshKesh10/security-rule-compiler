@@ -1,10 +1,10 @@
 # Security Detection Rule Compiler
 
-Backend foundation for the CS415 security detection rule compiler. It accepts a
-validated AST contract from the DSL parser, applies semantic checks, compiles
-supported rules to Sigma YAML, and evaluates rules against labeled sample logs.
+CS415 security detection rule compiler. It parses a small DSL or generates a
+rule with Vertex AI, validates a canonical AST, compiles supported rules to
+Sigma YAML, and evaluates rules against labeled sample logs.
 Simulation output is synthetic and is not evidence of real-world detection
-performance.
+performance. See [the technical report](TECHNICAL_REPORT.md).
 
 ## Team responsibilities
 
@@ -40,7 +40,25 @@ npm run dev
 ```
 
 Open `http://localhost:5173`. Run frontend tests with `npm test` and create a
-production build with `npm run build`.
+production build with `npm run build`. The frontend defaults to the API on
+port 8000. If the API is on another port, set `VITE_API_URL` when starting
+the frontend, for example `VITE_API_URL=http://127.0.0.1:8001 npm run dev`.
+Restart the frontend after changing this setting.
+Local frontend origins on ports 5173 and 5174 are allowed by the API; for a
+second frontend instance, use `npm run dev -- --port 5174`.
+Use `localhost` or `127.0.0.1` in the browser: LAN IP addresses are not
+included in the API's default CORS allowlist.
+
+For example, with the API running on port 8001, start a separate local
+frontend from the repository root with:
+
+```sh
+VITE_API_URL=http://127.0.0.1:8001 npm --prefix frontend run dev -- --port 5174
+```
+
+Open `http://127.0.0.1:5174`, enter a DSL rule and select **Compile Sigma**,
+then select **Run simulation**. The simulation uses four synthetic sample logs;
+generated rules should be reviewed for intent before use.
 
 ## Parser/backend AST contract
 
@@ -74,6 +92,11 @@ limited to 1–86400 seconds. The threshold `operator` can be `gt`, `gte`,
   correlation rule).
 - `POST /api/rules/simulate`: accepts a rule and optional labeled `logs`;
   omitted logs use the deterministic sample dataset.
+- `POST /api/rules/generate`: accepts `{"prompt": "...", "mode": "verified"}`;
+  modes are `free_text`, `schema`, and `verified`. All successful outputs are
+  semantically checked before compilation; `verified` allows up to three
+  additional repair attempts. The frontend's Gemini form uses `verified` mode
+  and displays the generated DSL, AST, Sigma, or validation diagnostics.
 - `GET /api/logs/sample`: returns the sample labeled logs.
 
 Example validation request:
@@ -84,10 +107,99 @@ curl -X POST http://127.0.0.1:8000/api/rules/validate \
   -d '{"name":"Test","event_type":"network_connection","conditions":[{"field":"DestinationPort","operator":"eq","value":443}]}'
 ```
 
+## Gemini configuration
+
+For a Google AI Studio key, open the ignored local `.env`, set
+`GEMINI_PROVIDER=gemini`, and put the key after `GEMINI_API_KEY=`.
+Do not paste the key into chat or commit it. This selects the **Gemini
+Developer API**, not Vertex AI, and does not by itself satisfy a Vertex-specific
+grading requirement.
+
+For Vertex AI, set `GEMINI_PROVIDER=vertex` and set the project, region and
+model in the ignored local `.env`, using
+[`config/.env.example`](config/.env.example) as a template. Install Google
+Cloud application default credentials separately (for example with
+`gcloud auth application-default login`), enable Vertex AI, and grant the
+appropriate project permissions. The app does not load `.env` automatically;
+in a shell, export the trusted local file before starting the API:
+
+```sh
+set -a
+source .env
+set +a
+uvicorn backend.main:app
+```
+
+The `API_HOST` and `API_PORT` entries are examples, not automatically consumed
+by the application; pass `--host` and `--port` to Uvicorn if needed.
+Requests can incur cloud charges. Responses are cached locally in
+`.cache/gemini/`, with token usage in `usage.jsonl`; both may contain sensitive
+information. Do not send confidential prompts or commit cache files. The cache
+location can be changed with `GEMINI_CACHE_DIR`, which should remain private
+and outside version control.
+
+## Evaluation
+
+The benchmark has 30 labeled prompts: 18 supported and 12 unsupported.
+Running all three modes can make up to 180 model calls before cache hits.
+After approving the cost and configuring the desired provider, use Python 3.11
+or newer. Use Vertex for the Vertex-specific evaluation:
+
+```sh
+set -a
+source .env
+set +a
+python3.11 -m venv .venv-eval
+source .venv-eval/bin/activate
+python -m pip install -r evaluation/requirements.txt
+python -m evaluation.evaluate --output .cache/evaluation/results.json
+```
+
+Keep the evaluation environment and output outside version control; the output
+contains prompts and model responses and identifies the provider and model.
+Syntax pass rate uses initial responses.
+Semantic catch rate uses initially parseable responses to unsupported prompts
+and reports its denominator; it is not a measure of detecting all unsupported
+requests. Accuracy compares the generated canonical AST to each reference, or
+requires rejection for unsupported requests. Repair results report attempts and
+correct successes per retry on supported prompts. Token totals count uncached
+calls, and are null when an uncached response lacks usage data. Cached calls
+retain their original token counts in the per-attempt records.
+
+If a run stops on a 429 capacity or quota error, no final report is written.
+The benchmark retries a rate-limited request up to three times, waiting 15, 30
+and 60 seconds; persistent errors stop the run. Progress is printed per case
+and mode. If it stops, wait and retry the same command; successful responses
+remain cached and can be reused. The report's uncached token totals exclude
+requests charged during an earlier interrupted run and responses cached during
+an incomplete attempt within this run. The local usage log includes cache hits
+and other requests, so account for those separately.
+
+The included four-event synthetic dataset is replayed against compiled Sigma
+for one benchmark case. Run the replay and mock-based generation tests without
+calling Vertex using `pytest tests/test_evaluation.py tests/test_gemini.py`.
+A live three-mode benchmark has completed. See the [technical report](TECHNICAL_REPORT.md)
+for results, cache limitations and the observed acceptance of unsupported
+requests.
+
 ## Limitations
 
-The DSL parser is integrated with the backend, but Gemini generation and its
-repair loop are not implemented or configured.
+`internal_ip` means the RFC 1918 IPv4 ranges in this synthetic lab;
+`external_ip` is their IPv4 complement, including reserved and non-public
+addresses. Neither category covers IPv6. No protected management ranges are
+configured or enforced; define an actual policy before using this outside the
+lab. The broad-rule checks reject wildcard-only patterns and CIDRs covering an
+entire IP family, but do not establish that every accepted rule is selective.
+The DSL's `ssh_failed_login` maps to authentication events with `Status` equal
+to `failure`; it does not verify SSH specifically. Process and file DSL
+events use nonempty field conditions rather than more specific filters.
+There are no response actions, so the system cannot block or delete resources.
+
+Validation checks supported syntax and safety constraints, not whether an LLM
+faithfully followed the user's intent. A syntactically valid but unrelated rule
+can pass; review generated rules before use. In the completed benchmark,
+schema mode accepted 10 of 12 unsupported requests and verified mode accepted
+3 of 12. These results do not establish accuracy across other requests.
 
 The Sigma output uses a limited Windows log-source mapping and supports only
 the fields/operators listed above. Correlation counts are not grouped by a
@@ -105,10 +217,11 @@ The parser is a dependency-free recursive-descent implementation in
 backend contract.
 
 ```ebnf
-rule       ::= "alert" "on" event_id "count" comparison integer "within" time_window EOF
+rule       ::= "alert" "on" event_id "count" comparison integer "within" time_window ["from" source] EOF
 comparison ::= ">" | ">=" | "<" | "<=" | "=" | "==" | "!="
 event_id   ::= "ssh_failed_login" | "network_connection" | "process_creation" | "file_access"
 time_window ::= integer ("ms" | "s" | "m" | "h" | "d")
+source     ::= "internal_ip" | "external_ip"
 integer    ::= digit+
 ```
 
@@ -121,8 +234,8 @@ alert on network_connection count < 3 within 2h
 ```
 
 Millisecond windows must be exact whole seconds: `2000ms` is accepted, but
-`60ms` is rejected. `external_ip` and `internal_ip` source clauses are
-rejected until actual network ranges are defined. The parser also rejects
+`60ms` is rejected. Source clauses use the lab policy described above and
+are rejected by semantic validation for event types without `SourceIp`. The parser also rejects
 unknown events, unsupported operators, malformed input, and trailing tokens.
 Semantic validation remains in `backend/semantic.py`.
 

@@ -17,6 +17,7 @@ async function post(path, body) {
 
 export const validateDsl = (rule) => post("/api/rules/dsl/validate", { rule });
 export const compileDsl = (rule) => post("/api/rules/dsl/compile", { rule });
+export const generateRule = (prompt) => post("/api/rules/generate", { prompt, mode: "verified" });
 
 export async function simulateRule(astRule) {
   return post("/api/rules/simulate", { rule: astRule, logs: null });

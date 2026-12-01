@@ -58,6 +58,8 @@ def compile_rule(rule: DetectionRule) -> str:
     documents: List[Dict[str, Any]] = [document]
     if rule.threshold is not None:
         correlation_id = str(uuid5(NAMESPACE_URL, canonical + ":correlation"))
+        name = "rule_" + rule_id.replace("-", "")
+        document["name"] = name
         documents.append(
             {
                 "title": rule.name,
@@ -66,7 +68,7 @@ def compile_rule(rule: DetectionRule) -> str:
                 "description": rule.description,
                 "correlation": {
                     "type": "event_count",
-                    "rules": [rule_id],
+                    "rules": [name],
                     "group-by": [],
                     "timespan": _format_timespan(rule.threshold.window_seconds),
                     "condition": {rule.threshold.operator: rule.threshold.count},

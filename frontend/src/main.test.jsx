@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+beforeEach(() => {
+  vi.resetModules();
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -40,3 +44,67 @@ test("editing a compiled rule clears its AST, output, and simulation", async () 
   });
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+test("generating a verified rule displays the DSL, AST, and Sigma", async () => {
+  document.body.innerHTML = '<div id="root"></div>';
+  const dsl = "alert on network_connection count >= 2 within 5m";
+  const ast = { name: "generated", event_type: "network_connection" };
+  vi.stubGlobal("fetch", vi.fn(async () => ({
+    ok: true,
+    json: async () => ({
+      verified: true, ast, sigma: "title: generated rule",
+      attempts: [{ output: dsl, errors: [] }],
+    }),
+  })));
+  await import("./main");
+
+  fireEvent.change(await screen.findByRole("textbox", { name: "Generation request" }), {
+    target: { value: "  Detect two TCP connections  " },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Generate rule" }));
+
+  await screen.findByText("title: generated rule");
+  expect(screen.getByRole("textbox", { name: "Detection rule" }).value).toBe(dsl);
+  expect(screen.getByText("Generated AST")).toBeTruthy();
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+    prompt: "Detect two TCP connections", mode: "verified",
+  });
+
+  fireEvent.change(screen.getByRole("textbox", { name: "Detection rule" }), {
+    target: { value: "modified" },
+  });
+  expect(screen.queryByText("title: generated rule")).toBeNull();
+  expect(screen.queryByText("Generated AST")).toBeNull();
+});
+
+test.each(["unverified", "service error"])(
+  "generation %s clears old results and displays the error",
+  async (failure) => {
+    document.body.innerHTML = '<div id="root"></div>';
+    vi.stubGlobal("fetch", vi.fn(async (url) => {
+      if (url.endsWith("/compile")) {
+        return { ok: true, json: async () => ({
+          ast: { name: "old", event_type: "network_connection" }, sigma: "title: old rule",
+        }) };
+      }
+      if (failure === "service error") {
+        return { ok: false, status: 503, json: async () => ({ detail: { message: "Vertex unavailable" } }) };
+      }
+      return { ok: true, json: async () => ({
+        verified: false, ast: null, sigma: null,
+        attempts: [{ output: "invalid", errors: [{ field: "rule", message: "Unsupported rule" }] }],
+      }) };
+    }));
+    await import("./main");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Compile Sigma" }));
+    await screen.findByText("title: old rule");
+    fireEvent.change(screen.getByRole("textbox", { name: "Generation request" }), {
+      target: { value: "Detect a network event" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Generate rule" }));
+    await screen.findByText(failure === "service error" ? "Vertex unavailable" : "Unsupported rule");
+    expect(screen.queryByText("title: old rule")).toBeNull();
+    expect(screen.queryByText("Generated AST")).toBeNull();
+  },
+);

@@ -13,6 +13,28 @@ from backend.simulator import simulate
 client = TestClient(app)
 
 
+@pytest.mark.parametrize(
+    ("origin", "allowed"),
+    [
+        ("http://localhost:5173", True),
+        ("http://127.0.0.1:5174", True),
+        ("http://localhost:5174", True),
+        ("http://example.com:5174", False),
+    ],
+)
+def test_frontend_cors_preflight(origin, allowed):
+    response = client.options(
+        "/api/rules/generate",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+    assert response.status_code == (200 if allowed else 400)
+    assert response.headers.get("access-control-allow-origin") == (origin if allowed else None)
+
+
 def rule(**overrides):
     data = {
         "name": "Suspicious outbound connection",
@@ -106,6 +128,21 @@ def test_semantic_validation_requires_lists_for_in_operator():
     }
 
 
+@pytest.mark.parametrize(
+    ("condition", "expected_code"),
+    [
+        ({"field": "Protocol", "operator": "in", "value": ["*", "TCP"]}, "broad_condition"),
+        ({"field": "SourceIp", "operator": "cidr", "value": ["0.0.0.0/1", "128.0.0.0/1"]}, "broad_condition"),
+        ({"field": "SourceIp", "operator": "cidr", "value": []}, "invalid_cidr"),
+        ({"field": "SourceIp", "operator": "cidr", "value": ["invalid"]}, "invalid_cidr"),
+    ],
+)
+def test_safety_validation_handles_condition_lists(condition, expected_code):
+    assert expected_code in {
+        error.code for error in validate_rule(rule(conditions=[condition]))
+    }
+
+
 def test_compiler_generates_deterministic_sigma_and_correlation():
     candidate = rule(threshold={"count": 3, "window_seconds": 300})
     output = compile_rule(candidate)
@@ -114,6 +151,7 @@ def test_compiler_generates_deterministic_sigma_and_correlation():
     assert documents[0]["detection"]["condition"] == "selection_0 and selection_1"
     assert documents[1]["correlation"]["timespan"] == "5m"
     assert documents[1]["correlation"]["group-by"] == []
+    assert documents[1]["correlation"]["rules"] == [documents[0]["name"]]
     assert documents[1]["correlation"]["condition"] == {"gte": 3}
     assert compile_rule(candidate) == output
 
@@ -138,7 +176,7 @@ def test_dsl_compilation_preserves_count_comparison(comparison, operator):
 def test_dsl_compile_rejects_subsecond_windows_and_undefined_sources():
     for text in [
         "alert on network_connection count >= 2 within 60ms",
-        "alert on network_connection count >= 2 within 60s from external_ip",
+        "alert on network_connection count >= 2 within 60s from nowhere",
     ]:
         response = client.post("/api/rules/dsl/compile", json={"rule": text})
         assert response.status_code == 422
@@ -236,3 +274,54 @@ def test_simulator_uses_count_comparison(comparison, expected_detected):
         for offset in (0, 20)
     ]
     assert simulate(candidate, logs).true_positives == expected_detected
+
+
+@pytest.mark.parametrize("value", ["0.0.0.0/0", "::/0", ["0.0.0.0/1", "128.0.0.0/1"]])
+def test_semantic_validation_rejects_universal_networks(value):
+    candidate = rule(conditions=[{"field": "DestinationIp", "operator": "cidr", "value": value}])
+    assert "broad_condition" in {error.code for error in validate_rule(candidate)}
+
+
+@pytest.mark.parametrize("operator,value", [("eq", "*"), ("contains", ""), ("in", ["TCP", "*"])])
+def test_semantic_validation_rejects_universal_string_patterns(operator, value):
+    candidate = rule(conditions=[{"field": "Protocol", "operator": operator, "value": value}])
+    assert "broad_condition" in {error.code for error in validate_rule(candidate)}
+
+
+@pytest.mark.parametrize(
+    ("source", "address", "matches"),
+    [
+        ("internal_ip", "10.1.2.3", True),
+        ("internal_ip", "172.31.2.3", True),
+        ("internal_ip", "192.168.1.2", True),
+        ("internal_ip", "198.51.100.1", False),
+        ("external_ip", "10.1.2.3", False),
+        ("external_ip", "198.51.100.1", True),
+        ("external_ip", "2001:db8::1", False),
+    ],
+)
+def test_lab_source_policy_compiles_and_matches(source, address, matches):
+    response = client.post(
+        "/api/rules/dsl/compile",
+        json={"rule": "alert on network_connection count >= 1 within 60s from " + source},
+    )
+    assert response.status_code == 200
+    candidate = DetectionRule.model_validate(response.json()["ast"])
+    log = LogEntry(
+        timestamp=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        event_type="network_connection",
+        fields={"Protocol": "TCP", "SourceIp": address},
+        is_malicious=True,
+    )
+    assert (simulate(candidate, [log]).true_positives == 1) == matches
+    assert "SourceIp|cidr" in response.json()["sigma"]
+
+
+def test_diagnostics_include_required_fields_for_syntax_semantic_and_input():
+    responses = [
+        client.post("/api/rules/dsl/validate", json={"rule": "invalid"}).json()["errors"][0],
+        client.post("/api/rules/validate", json=rule(event_type="unknown").model_dump()).json()["errors"][0],
+        client.post("/api/rules/compile", json={}).json()["detail"]["errors"][0],
+    ]
+    for issue in responses:
+        assert all(issue[field] for field in ("phase", "error_code", "message", "hint"))

@@ -49,9 +49,12 @@ class DetectionRule(BaseModel):
 
 
 class ValidationIssue(BaseModel):
+    phase: str
+    error_code: str
     code: str
     field: str
     message: str
+    hint: str
 
 
 class ValidationResponse(BaseModel):

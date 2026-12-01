@@ -1,14 +1,24 @@
 from typing import Dict, List
 
 from fastapi import FastAPI, HTTPException
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from .compiler import compile_rule
+from .gemini import (
+    GeminiConfigurationError,
+    GeminiServiceError,
+    GenerationRequest,
+    GenerationResult,
+    generate_rule,
+)
 from .lexer import LexerError
 from .models import (
     DetectionRule,
     SimulationMetrics,
     SimulationRequest,
+    ValidationIssue,
     ValidationResponse,
 )
 from .parser import ParseError, parse_rule
@@ -23,11 +33,40 @@ app.add_middleware(
         "http://127.0.0.1:3000",
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5174",
     ],
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
 )
+
+
+def syntax_issue(error: Exception) -> dict:
+    return ValidationIssue(
+        phase="syntax",
+        error_code="syntax_error",
+        code="syntax_error",
+        field="rule",
+        message=str(error),
+        hint="Check the supported DSL grammar and the indicated position.",
+    ).model_dump()
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_error(request, error: RequestValidationError):
+    issues = [
+        ValidationIssue(
+            phase="input",
+            error_code=str(item["type"]),
+            code=str(item["type"]),
+            field=".".join(str(part) for part in item["loc"]),
+            message=item["msg"],
+            hint="Provide a value matching the API schema.",
+        ).model_dump()
+        for item in error.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": {"message": "Invalid request.", "errors": issues}})
 
 
 @app.post("/api/rules/dsl/validate")
@@ -40,7 +79,7 @@ def validate_dsl(request: Dict[str, str]):
             "valid": False,
             "ast": None,
             "sigma": None,
-            "errors": [{"code": "syntax_error", "field": "rule", "message": str(error)}],
+            "errors": [syntax_issue(error)],
         }
 
     backend_rule = DetectionRule.model_validate(ast_rule.to_dict())
@@ -63,7 +102,7 @@ def compile_dsl(request: Dict[str, str]):
             status_code=422,
             detail={
                 "message": "DSL syntax error.",
-                "errors": [{"code": "syntax_error", "field": "rule", "message": str(error)}],
+                "errors": [syntax_issue(error)],
             },
         )
 
@@ -84,6 +123,14 @@ def compile_dsl(request: Dict[str, str]):
 def validate(rule: DetectionRule) -> ValidationResponse:
     errors = validate_rule(rule)
     return ValidationResponse(valid=not errors, errors=errors)
+
+
+@app.post("/api/rules/generate", response_model=GenerationResult)
+def generate_detection_rule(request: GenerationRequest) -> GenerationResult:
+    try:
+        return generate_rule(request)
+    except (GeminiConfigurationError, GeminiServiceError, OSError) as error:
+        raise HTTPException(status_code=503, detail={"message": str(error)}) from error
 
 
 @app.post("/api/rules/compile")

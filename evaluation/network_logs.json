@@ -1,0 +1,6 @@
+[
+  {"timestamp":"2026-01-01T00:00:00Z","event_type":"network_connection","fields":{"Protocol":"TCP","SourceIp":"198.51.100.10"},"is_malicious":true},
+  {"timestamp":"2026-01-01T00:00:20Z","event_type":"network_connection","fields":{"Protocol":"TCP","SourceIp":"198.51.100.10"},"is_malicious":true},
+  {"timestamp":"2026-01-01T00:05:00Z","event_type":"network_connection","fields":{"Protocol":"UDP","SourceIp":"10.0.0.8"},"is_malicious":false},
+  {"timestamp":"2026-01-01T00:06:00Z","event_type":"process_creation","fields":{"Image":"C:\\Windows\\notepad.exe"},"is_malicious":false}
+]

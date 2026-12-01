@@ -1,4 +1,5 @@
-from typing import Dict, Tuple
+import ipaddress
+from typing import List
 
 from .ast_nodes import AstCondition, DetectionRule, Threshold
 from .lexer import LexerError, Token, lex
@@ -19,6 +20,24 @@ EVENT_MAP = {
 
 OPERATOR_MAP = {">": "gt", "<": "lt", ">=": "gte", "<=": "lte", "=": "eq", "==": "eq", "!=": "neq",
                "gt": "gt", "gte": "gte", "lt": "lt", "lte": "lte", "eq": "eq", "neq": "neq"}
+
+LAB_INTERNAL_NETWORKS = tuple(
+    ipaddress.IPv4Network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)
+
+
+def _external_lab_networks() -> List[str]:
+    networks = [ipaddress.IPv4Network("0.0.0.0/0")]
+    for internal in LAB_INTERNAL_NETWORKS:
+        networks = [
+            remaining
+            for network in networks
+            for remaining in (
+                list(network.address_exclude(internal)) if internal.subnet_of(network) else [network]
+            )
+        ]
+    return [str(network) for network in networks]
+
 
 class Parser:
     def __init__(self, text: str):
@@ -46,15 +65,16 @@ class Parser:
         time_amount, time_unit = self._accept("TIME").value
         window_seconds = self._time_to_seconds(time_amount, time_unit)
 
+        source = None
         if self._check("KEYWORD", "from"):
             self._advance()
             source_name = self._accept("IDENTIFIER").value
-            if source_name in {"external_ip", "internal_ip"}:
-                raise ParseError(
-                    "Source condition '{}' is unavailable until network ranges are defined".format(source_name),
-                    self._previous().position,
-                )
-            raise ParseError("Unsupported source condition '{}'".format(source_name), self._previous().position)
+            if source_name == "internal_ip":
+                source = [str(network) for network in LAB_INTERNAL_NETWORKS]
+            elif source_name == "external_ip":
+                source = _external_lab_networks()
+            else:
+                raise ParseError("Unsupported source condition '{}'".format(source_name), self._previous().position)
 
         if not self._check("EOF"):
             token = self._current()
@@ -64,6 +84,8 @@ class Parser:
         conditions = []
         if field is not None:
             conditions.append(AstCondition(field, event_operator, event_value))
+        if source is not None:
+            conditions.append(AstCondition("SourceIp", "cidr", source))
         if not conditions:
             raise ParseError("Event '{}' requires at least one supported condition".format(event), len(self.text))
 

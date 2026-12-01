@@ -58,9 +58,14 @@ def test_parser_only_accepts_whole_second_millisecond_windows():
 
 
 @pytest.mark.parametrize("source", ["external_ip", "internal_ip"])
-def test_parser_rejects_source_until_network_ranges_are_defined(source):
-    with pytest.raises(ParseError, match="network ranges are defined"):
-        parse_rule("alert on network_connection count >= 2 within 60s from " + source)
+def test_parser_rejects_source_for_event_without_source_field(source):
+    from backend.models import DetectionRule as BackendRule
+    from backend.semantic import validate_rule
+
+    ast = parse_rule("alert on process_creation count >= 2 within 60s from " + source)
+    assert "unsupported_field" in {
+        error.code for error in validate_rule(BackendRule.model_validate(ast.to_dict()))
+    }
 
 
 @pytest.mark.parametrize(

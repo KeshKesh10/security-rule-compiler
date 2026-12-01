@@ -1,7 +1,7 @@
 import ipaddress
 import operator
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Mapping, Sequence
+from typing import Any, Dict, List, Mapping, Sequence, Set
 
 from .models import AstCondition, DetectionRule, LogEntry, SimulationMetrics
 
@@ -64,6 +64,10 @@ def simulate(rule: DetectionRule, logs: Sequence[LogEntry]) -> SimulationMetrics
             if comparison(position - start, rule.threshold.count):
                 predicted.update(ordered[start + 1 : position + 1])
 
+    return metrics_for_predictions(logs, predicted)
+
+
+def metrics_for_predictions(logs: Sequence[LogEntry], predicted: Set[int]) -> SimulationMetrics:
     tp = sum(1 for i, log in enumerate(logs) if i in predicted and log.is_malicious)
     fp = sum(1 for i, log in enumerate(logs) if i in predicted and not log.is_malicious)
     fn = sum(1 for i, log in enumerate(logs) if i not in predicted and log.is_malicious)
@@ -103,9 +107,9 @@ def _matches_condition(
         return value in expected if isinstance(expected, list) else False
     if operator == "cidr":
         try:
-            return ipaddress.ip_address(value) in ipaddress.ip_network(
-                expected, strict=False
-            )
+            address = ipaddress.ip_address(value)
+            networks = expected if isinstance(expected, list) else [expected]
+            return any(address in ipaddress.ip_network(network, strict=False) for network in networks)
         except (TypeError, ValueError):
             return False
     if isinstance(value, str) and isinstance(expected, str):
