@@ -39,6 +39,7 @@ function Metric({ label, value }) {
 function App() {
   const [rule, setRule] = useState(EXAMPLE);
   const [prompt, setPrompt] = useState("");
+  const [pendingGeneration, setPendingGeneration] = useState(null);
   const [validation, setValidation] = useState(null);
   const [sigma, setSigma] = useState("");
   const [ast, setAst] = useState(null);
@@ -49,26 +50,27 @@ function App() {
 
   async function generate() {
     setLoading("generate"); setRequestError("");
-    setValidation(null); setSigma(""); setAst(null); setMetrics(null);
+    setPendingGeneration(null); setValidation(null); setSigma(""); setAst(null); setMetrics(null);
+    const requestPrompt = prompt.trim();
     try {
-      const result = await generateRule(prompt.trim());
+      const result = await generateRule(requestPrompt);
       const lastAttempt = result.attempts?.slice(-1)[0];
       if (!result.verified || !result.ast || !result.sigma || !lastAttempt?.output) {
-        setValidation({ valid: false, errors: lastAttempt?.errors || [] });
+        setValidation({ valid: false, errors: result.errors?.length ? result.errors : lastAttempt?.errors || [] });
         setRequestError("Generation did not produce a verified rule.");
         return;
       }
-      setRule(lastAttempt.output);
-      setAst(result.ast);
-      setSigma(result.sigma);
-      setValidation({ valid: true, errors: [], warnings: result.warnings });
+      setPendingGeneration({
+        prompt: requestPrompt, rule: lastAttempt.output, ast: result.ast,
+        sigma: result.sigma, warnings: result.warnings,
+      });
     } catch (error) {
       setRequestError(error.message);
     } finally { setLoading(""); }
   }
 
   async function validate() {
-    setLoading("validate"); setRequestError("");
+    setLoading("validate"); setRequestError(""); setPendingGeneration(null);
     try {
       const result = await validateDsl(rule);
       setValidation(result);
@@ -83,7 +85,7 @@ function App() {
   }
 
   async function compile() {
-    setLoading("compile"); setRequestError("");
+    setLoading("compile"); setRequestError(""); setPendingGeneration(null);
     try {
       const result = await compileDsl(rule);
       setSigma(result.sigma || ""); setAst(result.ast || null);
@@ -122,11 +124,21 @@ function App() {
 
   function updateRule(value) {
     setRule(value);
+    setPendingGeneration(null);
     setValidation(null);
     setSigma("");
     setAst(null);
     setMetrics(null);
     setRequestError("");
+  }
+
+  function useGeneratedRule() {
+    setRule(pendingGeneration.rule);
+    setAst(pendingGeneration.ast);
+    setSigma(pendingGeneration.sigma);
+    setValidation({ valid: true, errors: [], warnings: pendingGeneration.warnings });
+    setRequestError("");
+    setPendingGeneration(null);
   }
 
   return (
@@ -191,7 +203,10 @@ function App() {
               <textarea
                 id="generation-request"
                 value={prompt}
-                onChange={(event) => setPrompt(event.target.value)}
+                onChange={(event) => {
+                  setPrompt(event.target.value);
+                  setPendingGeneration(null);
+                }}
                 disabled={Boolean(loading)}
                 rows={3}
                 maxLength={4000}
@@ -205,6 +220,25 @@ function App() {
                 </button>
                 <p>Requests may incur charges. Review generated rules; validation cannot confirm intent.</p>
               </div>
+              {pendingGeneration && (
+                <section className="generation-review" aria-labelledby="review-heading">
+                  <h3 id="review-heading">Review generated rule</h3>
+                  <p className="review-note">Confirm the rule matches your request. The compiler creates detection rules; it cannot block traffic or perform other actions.</p>
+                  <p className="review-label">Your request</p>
+                  <p className="review-request">{pendingGeneration.prompt}</p>
+                  <p className="review-label">Proposed DSL</p>
+                  <pre className="review-code">{pendingGeneration.rule}</pre>
+                  <details className="ast-details">
+                    <summary>Preview Sigma YAML</summary>
+                    <pre>{pendingGeneration.sigma}</pre>
+                  </details>
+                  <WarningList warnings={pendingGeneration.warnings} />
+                  <div className="action-row">
+                    <button disabled={Boolean(loading)} onClick={useGeneratedRule} className="button button-primary">Use this rule</button>
+                    <button disabled={Boolean(loading)} onClick={() => setPendingGeneration(null)} className="button button-secondary">Discard</button>
+                  </div>
+                </section>
+              )}
             </section>
           </div>
 

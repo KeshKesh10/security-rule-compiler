@@ -60,6 +60,18 @@ Open `http://127.0.0.1:5174`, enter a DSL rule and select **Compile Sigma**,
 then select **Run simulation**. The simulation uses four synthetic sample logs;
 generated rules should be reviewed for intent before use.
 
+### Demo walkthrough
+
+1. Validate each input and expand **Generated AST**:
+   - `alert on network_connection count >= 2 within 5m`
+   - `alert on process_creation count > 3 within 1m`
+   - `alert on ssh_failed_login count = 2 within 10m`
+2. Compile the first rule to Sigma YAML and run the sample simulation.
+3. Validate `alert on network_connection count >= 2 within 0m` to show a
+   semantic diagnostic and confirm it cannot be compiled.
+4. Optionally request a Gemini draft and review its request, DSL, and Sigma
+   before choosing **Use this rule**. Gemini requests may incur charges.
+
 ## Parser/backend AST contract
 
 The parser should pass its AST as JSON with this shape:
@@ -95,8 +107,15 @@ limited to 1–86400 seconds. The threshold `operator` can be `gt`, `gte`,
 - `POST /api/rules/generate`: accepts `{"prompt": "...", "mode": "verified"}`;
   modes are `free_text`, `schema`, and `verified`. All successful outputs are
   semantically checked before compilation; `verified` allows up to three
-  additional repair attempts. The frontend's Gemini form uses `verified` mode
-  and displays the generated DSL, AST, Sigma, or validation diagnostics.
+  additional repair attempts. An explicit unsupported response stops repairs
+  and returns an `unsupported_request` diagnostic without a rule. Schema mode
+  asks for a JSON response with `status` and a nullable `rule`, so the model can
+  explicitly decline instead of being forced to produce an AST. A narrow
+  preflight check rejects some explicit response-action phrases before calling
+  Gemini; these responses contain `errors` and no `attempts`. The frontend's
+  Gemini form uses `verified` mode and displays validation diagnostics or a
+  review of the request, proposed DSL, and Sigma preview. Choose "Use this rule"
+  to place the draft in the editor and display its AST and output, or discard it.
 - `GET /api/logs/sample`: returns the sample labeled logs.
 
 Validation, compilation, generation and simulation responses include a
@@ -156,35 +175,44 @@ set +a
 python3.11 -m venv .venv-eval
 source .venv-eval/bin/activate
 python -m pip install -r evaluation/requirements.txt
-python -m evaluation.evaluate --output .cache/evaluation/results.json
+python -m evaluation.evaluate --cache-root .cache/evaluation/my-run \
+  --output .cache/evaluation/my-run/results.json
 ```
 
 Keep the evaluation environment and output outside version control; the output
 contains prompts and model responses and identifies the provider and model.
-Syntax pass rate uses initial responses.
-Semantic catch rate uses initially parseable responses to unsupported prompts
-and reports its denominator; it is not a measure of detecting all unsupported
-requests. Accuracy compares the generated canonical AST to each reference, or
+Use a new empty cache root for each fresh run. The cache root separates modes,
+preventing free-text and verified mode from sharing responses; resume that
+root only with the same provider, model, and benchmark. Syntax pass rate
+uses only cases that reached the model; a valid schema-mode unsupported
+envelope counts as syntactically valid. Semantic catch rate uses initially
+parseable rule responses to unsupported prompts, excluding explicit unsupported
+responses, and reports its denominator; it is not a measure of detecting all
+unsupported requests. Accuracy compares the generated canonical AST to each reference, or
 requires rejection for unsupported requests. Repair results report attempts and
 correct successes per retry on supported prompts. Token totals count uncached
 calls, and are null when an uncached response lacks usage data. Cached calls
 retain their original token counts in the per-attempt records.
+When `--cache-root` is used, recorded token totals and completed model
+responses are also summed from the per-mode usage logs, including successful
+calls from earlier interrupted runs in that cache root. Missing token metadata
+makes the corresponding total null. These are token counts, not billed costs;
+failed requests are not included and may lack usage data.
 
 If a run stops on a 429 capacity or quota error, no final report is written.
 The benchmark retries a rate-limited request up to three times, waiting 15, 30
 and 60 seconds; persistent errors stop the run. Progress is printed per case
 and mode. If it stops, wait and retry the same command; successful responses
-remain cached and can be reused. The report's uncached token totals exclude
-requests charged during an earlier interrupted run and responses cached during
-an incomplete attempt within this run. The local usage log includes cache hits
-and other requests, so account for those separately.
+remain cached and can be reused. The report's per-run uncached token totals
+exclude requests charged during an earlier interrupted run. Recorded totals
+include logged uncached requests in the selected mode-specific cache root.
 
-The included four-event synthetic dataset is replayed against compiled Sigma
+The included 29-event synthetic dataset is replayed against compiled Sigma
 for one benchmark case. Run the replay and mock-based generation tests without
 calling Vertex using `pytest tests/test_evaluation.py tests/test_gemini.py`.
-A live three-mode benchmark has completed. See the [technical report](TECHNICAL_REPORT.md)
-for results, cache limitations and the observed acceptance of unsupported
-requests.
+It contains labeled attack and benign scenarios, including benign TCP bursts
+and attacks outside the reference rule. It is not representative production
+data. See the [technical report](TECHNICAL_REPORT.md) for live results.
 
 ## Limitations
 
@@ -209,9 +237,12 @@ There are no response actions, so the system cannot block or delete resources.
 
 Validation checks supported syntax and safety constraints, not whether an LLM
 faithfully followed the user's intent. A syntactically valid but unrelated rule
-can pass; review generated rules before use. In the completed benchmark,
-schema mode accepted 10 of 12 unsupported requests and verified mode accepted
-3 of 12. These results do not establish accuracy across other requests.
+can pass. The phrase-based preflight check is deliberately limited: it can
+miss other wordings or reject a detection-only request mentioning an action.
+The frontend requires a person to confirm a generated draft, but this
+is not proof of intent equivalence and does not apply to direct API clients.
+The latest benchmark rejected its 12 unsupported prompts in all three modes,
+but that small fixed set does not establish accuracy on other requests.
 
 The Sigma output uses a limited Windows log-source mapping and supports only
 the fields/operators listed above. Correlation counts are not grouped by a

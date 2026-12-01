@@ -17,6 +17,106 @@ VALID_AST = {
 }
 
 
+@pytest.mark.parametrize("mode", ["free_text", "schema", "verified"])
+@pytest.mark.parametrize("prompt", [
+    "Block the source IP after two failed logins.",
+    "Delete a user account after a failed login.",
+    "Detect a network event and send an email notification.",
+])
+def test_common_response_actions_are_rejected_before_model_call(monkeypatch, mode, prompt):
+    def unexpected_call(*args, **kwargs):
+        pytest.fail("Unsupported action should not call Gemini")
+
+    monkeypatch.setattr(gemini, "_model_response", unexpected_call)
+    response = TestClient(app).post("/api/rules/generate", json={"prompt": prompt, "mode": mode})
+    assert response.status_code == 200
+    result = response.json()
+    assert not result["verified"] and result["ast"] is None and result["sigma"] is None
+    assert result["attempts"] == [] and result["repair_attempts"] == 0
+    assert result["errors"][0]["error_code"] == "unsupported_action"
+
+
+def test_detection_only_request_still_calls_model(monkeypatch):
+    monkeypatch.setattr(
+        gemini, "_model_response",
+        lambda prompt, *, structured: (VALID_DSL, False, 4, 2),
+    )
+    result = gemini.generate_rule(gemini.GenerationRequest(
+        prompt="Detect two TCP connections from a source IP within five minutes."
+    ))
+    assert result.verified and len(result.attempts) == 1
+
+
+@pytest.mark.parametrize(
+    ("mode", "output", "syntax_valid"),
+    [
+        ("free_text", " UNSUPPORTED ", False),
+        ("verified", "unsupported", False),
+        ("schema", json.dumps({"status": "unsupported", "rule": None}), True),
+    ],
+)
+def test_explicit_unsupported_stops_without_a_rule(monkeypatch, mode, output, syntax_valid):
+    calls = []
+
+    def fake_response(prompt, *, structured):
+        calls.append(prompt)
+        return output, False, 3, 1
+
+    monkeypatch.setattr(gemini, "_model_response", fake_response)
+    result = gemini.generate_rule(gemini.GenerationRequest(prompt="Detect", mode=mode))
+    assert len(calls) == 1
+    assert not result.verified and result.ast is None and result.sigma is None
+    assert result.repair_attempts == 0
+    assert result.attempts[0].syntax_valid is syntax_valid
+    assert result.attempts[0].errors[0].error_code == "unsupported_request"
+
+
+def test_unsupported_response_stops_a_repair_in_progress(monkeypatch):
+    outputs = iter(["invalid", "UNSUPPORTED", VALID_DSL])
+    calls = []
+
+    def fake_response(prompt, *, structured):
+        calls.append(prompt)
+        return next(outputs), False, 3, 1
+
+    monkeypatch.setattr(gemini, "_model_response", fake_response)
+    result = gemini.generate_rule(gemini.GenerationRequest(prompt="Detect"))
+    assert len(calls) == 2 and result.repair_attempts == 1
+    assert not result.verified and result.sigma is None
+    assert result.attempts[-1].errors[0].error_code == "unsupported_request"
+
+
+def test_generate_api_returns_unsupported_diagnostic_without_retry(monkeypatch):
+    calls = []
+
+    def fake_response(prompt, *, structured):
+        calls.append(prompt)
+        return "UNSUPPORTED", False, 3, 1
+
+    monkeypatch.setattr(gemini, "_model_response", fake_response)
+    response = TestClient(app).post("/api/rules/generate", json={"prompt": "Detect"})
+    assert response.status_code == 200 and len(calls) == 1
+    result = response.json()
+    assert not result["verified"] and result["sigma"] is None
+    assert result["attempts"][0]["errors"][0]["error_code"] == "unsupported_request"
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        {"status": "supported", "rule": None},
+        {"status": "unsupported", "rule": VALID_AST},
+    ],
+)
+def test_schema_does_not_compile_missing_or_contradictory_response(monkeypatch, output):
+    monkeypatch.setattr(
+        gemini, "_model_response",
+        lambda prompt, *, structured: (json.dumps(output), False, 3, 1),
+    )
+    result = gemini.generate_rule(gemini.GenerationRequest(prompt="Detect", mode="schema"))
+    assert not result.verified and result.ast is None and result.sigma is None
+
+
 def test_verified_generation_repairs_using_structured_diagnostics(monkeypatch):
     prompts = []
     outputs = iter(["not a rule", VALID_DSL])
@@ -54,7 +154,7 @@ def test_schema_generation_validates_semantics_before_compiling(monkeypatch):
     invalid = dict(VALID_AST, conditions=[{"field": "SourceIp", "operator": "cidr", "value": "0.0.0.0/0"}])
     monkeypatch.setattr(
         gemini, "_model_response",
-        lambda prompt, *, structured: (json.dumps(invalid), False, 3, 2),
+        lambda prompt, *, structured: (json.dumps({"status": "supported", "rule": invalid}), False, 3, 2),
     )
     result = gemini.generate_rule(gemini.GenerationRequest(prompt="Detect", mode="schema"))
     assert result.attempts[0].syntax_valid
@@ -66,14 +166,17 @@ def test_schema_generation_rejects_wrong_field_casing(monkeypatch):
     invalid = dict(VALID_AST, conditions=[{"field": "protocol", "operator": "eq", "value": "TCP"}])
     monkeypatch.setattr(
         gemini, "_model_response",
-        lambda prompt, *, structured: (json.dumps(invalid), False, 3, 2),
+        lambda prompt, *, structured: (json.dumps({"status": "supported", "rule": invalid}), False, 3, 2),
     )
     result = gemini.generate_rule(gemini.GenerationRequest(prompt="Detect", mode="schema"))
     assert not result.verified and result.sigma is None
     assert result.attempts[0].errors[0].error_code == "unsupported_field"
 
 
-@pytest.mark.parametrize("mode,output", [("free_text", VALID_DSL), ("schema", json.dumps(VALID_AST))])
+@pytest.mark.parametrize("mode,output", [
+    ("free_text", VALID_DSL),
+    ("schema", json.dumps({"status": "supported", "rule": VALID_AST})),
+])
 def test_generation_modes_verify_before_returning_sigma(monkeypatch, mode, output):
     monkeypatch.setattr(
         gemini, "_model_response",
@@ -106,7 +209,7 @@ def test_vertex_schema_cache_and_token_usage(monkeypatch, tmp_path):
     }.items():
         monkeypatch.setenv(key, value)
     response = types.GenerateContentResponse.model_validate({
-        "candidates": [{"content": {"parts": [{"text": json.dumps(VALID_AST)}], "role": "model"}}],
+        "candidates": [{"content": {"parts": [{"text": json.dumps({"status": "supported", "rule": VALID_AST})}], "role": "model"}}],
         "usage_metadata": {"prompt_token_count": 12, "candidates_token_count": 7},
     })
     calls = []
@@ -130,7 +233,7 @@ def test_vertex_schema_cache_and_token_usage(monkeypatch, tmp_path):
     first = gemini._model_response("Detect", structured=True)
     second = gemini._model_response("Detect", structured=True)
     assert len(calls) == 1
-    assert calls[0]["config"].response_json_schema == gemini.DetectionRule.model_json_schema()
+    assert calls[0]["config"].response_json_schema == gemini.SchemaGenerationResponse.model_json_schema()
     assert '"field": "Protocol"' in calls[0]["config"].system_instruction
     assert "field names are case-sensitive" in calls[0]["config"].system_instruction
     assert calls[0]["config"].temperature == 0.1

@@ -2,6 +2,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional, Tuple
@@ -21,6 +22,16 @@ from .semantic import EVENT_FIELDS, management_warnings, validate_rule
 
 logger = logging.getLogger(__name__)
 
+UNSUPPORTED_ACTION = re.compile(
+    r"\b(?:"
+    r"(?:block|ban|drop)\s+(?:(?:the|a|an|all)\s+)?"
+    r"(?:(?:source|destination)\s+)?(?:ip(?:\s+address)?|traffic|connections?)"
+    r"|(?:delete|disable|remove)\s+(?:(?:the|a|an)\s+)?(?:user\s+)?accounts?"
+    r"|send\s+(?:(?:the|a|an)\s+)?(?:email|notifications?)"
+    r")\b",
+    re.IGNORECASE,
+)
+
 INSTRUCTIONS = (
     "Generate a security detection rule only for the requested behavior. "
     "Do not invent unsupported behavior. Supported events are ssh_failed_login, "
@@ -33,7 +44,10 @@ INSTRUCTIONS = (
 )
 
 SCHEMA_INSTRUCTIONS = (
-    " For JSON AST output, field names are case-sensitive. "
+    " For JSON output, return status 'supported' and the AST in rule when the "
+    "entire request can be represented. Otherwise return status 'unsupported' "
+    "and rule null instead of the UNSUPPORTED string. Do not omit requested "
+    "behavior to make a rule fit. AST field names are case-sensitive. "
     "Use the canonical event type and base condition shown for each DSL event: "
     + json.dumps({
         event: {
@@ -56,6 +70,13 @@ class GenerationRequest(BaseModel):
     mode: Literal["free_text", "schema", "verified"] = "verified"
 
 
+class SchemaGenerationResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["supported", "unsupported"]
+    rule: Optional[DetectionRule] = Field(...)
+
+
 class GenerationAttempt(BaseModel):
     output: str
     syntax_valid: bool
@@ -74,6 +95,7 @@ class GenerationResult(BaseModel):
     attempts: List[GenerationAttempt]
     repair_attempts: int
     warnings: List[ValidationIssue] = Field(default_factory=list)
+    errors: List[ValidationIssue] = Field(default_factory=list)
 
 
 class GeminiConfigurationError(RuntimeError):
@@ -94,10 +116,28 @@ def _diagnostic(phase: str, code: str, message: str, hint: str) -> ValidationIss
     )
 
 
+def _unsupported_issue() -> ValidationIssue:
+    return _diagnostic(
+        "input", "unsupported_request",
+        "The requested behavior cannot be represented by the supported detection language.",
+        "Revise the request to use supported events and conditions.",
+    )
+
+
 def _verify(output: str, mode: str) -> Tuple[Optional[DetectionRule], bool, List[ValidationIssue]]:
+    if mode != "schema" and output.strip().upper() == "UNSUPPORTED":
+        return None, False, [_unsupported_issue()]
     try:
         if mode == "schema":
-            rule = DetectionRule.model_validate_json(output)
+            response = SchemaGenerationResponse.model_validate_json(output)
+            if response.status == "unsupported":
+                return None, True, [_unsupported_issue()]
+            if response.rule is None:
+                return None, False, [_diagnostic(
+                    "schema", "missing_rule", "A supported response must include a rule.",
+                    "Return a rule matching the detection rule schema.",
+                )]
+            rule = response.rule
         else:
             rule = DetectionRule.model_validate(parse_rule(output).to_dict())
     except (LexerError, ParseError) as error:
@@ -157,7 +197,7 @@ def _model_response(
     if provider == "gemini" and not api_key:
         raise GeminiConfigurationError("Set GEMINI_API_KEY for the Gemini Developer API.")
 
-    schema = DetectionRule.model_json_schema() if structured else None
+    schema = SchemaGenerationResponse.model_json_schema() if structured else None
     instruction = INSTRUCTIONS + SCHEMA_INSTRUCTIONS if structured else INSTRUCTIONS
     config = types.GenerateContentConfig(
         system_instruction=instruction,
@@ -229,6 +269,17 @@ def _model_response(
 
 
 def generate_rule(request: GenerationRequest) -> GenerationResult:
+    if UNSUPPORTED_ACTION.search(request.prompt):
+        return GenerationResult(
+            mode=request.mode, verified=False, ast=None, sigma=None,
+            attempts=[], repair_attempts=0,
+            errors=[_diagnostic(
+                "input", "unsupported_action",
+                "Response actions such as blocking, deleting accounts, or sending notifications are not supported.",
+                "Request a detection-only rule; review the supported DSL for available events and conditions.",
+            )],
+        )
+
     attempts: List[GenerationAttempt] = []
     prompt = request.prompt
     structured = request.mode == "schema"
@@ -253,6 +304,8 @@ def generate_rule(request: GenerationRequest) -> GenerationResult:
         if rule is not None and not issues:
             last_rule = rule
             sigma = compile_rule(rule)
+            break
+        if any(issue.error_code == "unsupported_request" for issue in issues):
             break
         if attempt_index + 1 < max_attempts:
             prompt = (

@@ -57,6 +57,12 @@ h3 { color: #344a3e; font-size: 13px; font-weight: 650; }
 .generate-footer { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
 .generate-footer p { max-width: 360px; color: #64746a; font-size: 12px; line-height: 1.5; }
 .generate-footer .button { flex-shrink: 0; }
+.generation-review { margin-top: 16px; padding-top: 14px; border-top: 1px solid #e6ebe7; }
+.review-note { margin-top: 6px; color: #52665a; font-size: 13px; line-height: 1.5; }
+.review-label { margin-top: 12px; color: #40564a; font-size: 12px; font-weight: 600; }
+.review-request { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.review-code { overflow: auto; margin-top: 4px; padding: 10px; border: 1px solid #e0e6e1; border-radius: 5px; background: #f6f8f6; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.generation-review .feedback-warning { margin-top: 12px; }
 
 .output-panel { display: flex; flex-direction: column; }
 .copy-button { color: #275b4c; font-size: 13px; font-weight: 600; white-space: nowrap; }

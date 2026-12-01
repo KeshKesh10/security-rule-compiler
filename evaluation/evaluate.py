@@ -49,40 +49,68 @@ def load_benchmark(path: Path) -> List[Dict[str, Any]]:
     return cases
 
 
-def run_benchmark(cases: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+def run_benchmark(cases: Sequence[Dict[str, Any]], cache_root: Optional[Path] = None) -> Dict[str, Any]:
     results = []
-    for case in cases:
+    previous_cache = os.environ.get("GEMINI_CACHE_DIR")
+    try:
+        for case in cases:
+            for mode in MODES:
+                if cache_root is not None:
+                    os.environ["GEMINI_CACHE_DIR"] = str(cache_root / mode)
+                result = _generate_with_retries(GenerationRequest(prompt=case["prompt"], mode=mode))
+                expected = None
+                if case["valid"]:
+                    expected = DetectionRule.model_validate(parse_rule(case["expected_dsl"]).to_dict())
+                accurate = (
+                    bool(result.verified and result.ast and expected and _signature(result.ast) == _signature(expected))
+                    if case["valid"] else not result.verified
+                )
+                replay = None
+                if case.get("logs") and result.sigma:
+                    with (DATA_DIR / case["logs"]).open(encoding="utf-8") as handle:
+                        logs = [LogEntry.model_validate(item) for item in json.load(handle)]
+                    replay = replay_sigma(result.sigma, logs).model_dump(mode="json")
+                results.append({
+                    "id": case["id"],
+                    "expected_valid": case["valid"],
+                    "mode": mode,
+                    "task_accurate": accurate,
+                    "result": result.model_dump(mode="json"),
+                    "sigma_replay": replay,
+                })
+                print(
+                    "Completed {}/{}: {} ({})".format(len(results), len(cases) * len(MODES), case["id"], mode),
+                    file=sys.stderr, flush=True,
+                )
+    finally:
+        if previous_cache is None:
+            os.environ.pop("GEMINI_CACHE_DIR", None)
+        else:
+            os.environ["GEMINI_CACHE_DIR"] = previous_cache
+    summary = summarize(results)
+    if cache_root is not None:
         for mode in MODES:
-            result = _generate_with_retries(GenerationRequest(prompt=case["prompt"], mode=mode))
-            expected = None
-            if case["valid"]:
-                expected = DetectionRule.model_validate(parse_rule(case["expected_dsl"]).to_dict())
-            accurate = (
-                bool(result.verified and result.ast and expected and _signature(result.ast) == _signature(expected))
-                if case["valid"] else not result.verified
-            )
-            replay = None
-            if case.get("logs") and result.sigma:
-                with (DATA_DIR / case["logs"]).open(encoding="utf-8") as handle:
-                    logs = [LogEntry.model_validate(item) for item in json.load(handle)]
-                replay = replay_sigma(result.sigma, logs).model_dump(mode="json")
-            results.append({
-                "id": case["id"],
-                "expected_valid": case["valid"],
-                "mode": mode,
-                "task_accurate": accurate,
-                "result": result.model_dump(mode="json"),
-                "sigma_replay": replay,
-            })
-            print(
-                "Completed {}/{}: {} ({})".format(len(results), len(cases) * len(MODES), case["id"], mode),
-                file=sys.stderr, flush=True,
-            )
+            usage_file = cache_root / mode / "usage.jsonl"
+            usage = []
+            if usage_file.exists():
+                with usage_file.open(encoding="utf-8") as handle:
+                    usage = [json.loads(line) for line in handle if line.strip()]
+            elif any(item["result"]["attempts"] for item in results if item["mode"] == mode):
+                raise RuntimeError("Missing usage log for {} mode: {}".format(mode, usage_file))
+            uncached = [item for item in usage if not item["cached"]]
+            summary[mode]["recorded_model_calls"] = len(uncached)
+            summary[mode]["recorded_token_totals"] = {
+                field: (
+                    sum(item[field] for item in uncached)
+                    if all(item[field] is not None for item in uncached) else None
+                )
+                for field in ("prompt_tokens", "completion_tokens")
+            }
     return {
         "provider": os.environ.get("GEMINI_PROVIDER", "vertex").strip().lower(),
         "model": os.environ.get("GEMINI_MODEL", "").strip(),
         "cases": len(cases),
-        "summary": summarize(results),
+        "summary": summary,
         "results": results,
     }
 
@@ -95,11 +123,16 @@ def summarize(results: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     summary = {}
     for mode in MODES:
         group = [item for item in results if item["mode"] == mode]
-        initial = [item["result"]["attempts"][0] for item in group]
+        initial = [item["result"]["attempts"][0] for item in group if item["result"]["attempts"]]
         negatives = [
             item["result"]["attempts"][0]
             for item in group if not item["expected_valid"]
+            and item["result"]["attempts"]
             and item["result"]["attempts"][0]["syntax_valid"]
+            and not any(
+                error["error_code"] == "unsupported_request"
+                for error in item["result"]["attempts"][0]["errors"]
+            )
         ]
         attempts = [attempt for item in group for attempt in item["result"]["attempts"]]
         token_totals = {}
@@ -111,7 +144,12 @@ def summarize(results: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             )
         summary[mode] = {
             "cases": len(group),
-            "initial_syntax_pass_rate": _rate(sum(item["syntax_valid"] for item in initial), len(group)),
+            "initial_syntax_pass_rate": _rate(sum(item["syntax_valid"] for item in initial), len(initial)),
+            "initial_syntax_denominator": len(initial),
+            "input_rejections": sum(
+                any(error["error_code"] == "unsupported_action" for error in item["result"].get("errors", []))
+                for item in group
+            ),
             "initial_semantic_error_catch_rate": _rate(
                 sum(not item["semantic_valid"] for item in negatives), len(negatives)
             ),
@@ -143,8 +181,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run the same labeled benchmark for all generation modes.")
     parser.add_argument("--benchmark", type=Path, default=DATA_DIR / "benchmark.json")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--cache-root", type=Path, help="Separate cache directory per mode; start with an empty directory for a fresh comparison.")
     args = parser.parse_args()
-    report = run_benchmark(load_benchmark(args.benchmark))
+    report = run_benchmark(load_benchmark(args.benchmark), cache_root=args.cache_root)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("w", encoding="utf-8") as handle:
         json.dump(report, handle, indent=2)

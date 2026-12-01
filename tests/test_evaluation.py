@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -28,9 +29,14 @@ def test_benchmark_compares_modes_and_tracks_repairs_without_live_calls(monkeypa
     ast = DetectionRule.model_validate(parse_rule(dsl).to_dict())
 
     def fake_response(prompt, *, structured):
-        output = "UNSUPPORTED" if "unsupported" in prompt.lower() else (
-            ast.model_dump_json() if structured else dsl
-        )
+        unsupported = "unsupported" in prompt.lower()
+        if structured:
+            output = json.dumps({
+                "status": "unsupported" if unsupported else "supported",
+                "rule": None if unsupported else ast.model_dump(mode="json"),
+            })
+        else:
+            output = "UNSUPPORTED" if unsupported else dsl
         return output, False, 4, 2
 
     monkeypatch.setattr(gemini, "_model_response", fake_response)
@@ -42,8 +48,52 @@ def test_benchmark_compares_modes_and_tracks_repairs_without_live_calls(monkeypa
     assert len(report["results"]) == 6
     for mode in ("free_text", "schema", "verified"):
         assert report["summary"][mode]["task_accuracy"] == 1
+    assert report["summary"]["schema"]["initial_syntax_pass_rate"] == 1
+    assert report["summary"]["schema"]["initial_semantic_catch_denominator"] == 0
+    assert report["summary"]["schema"]["initial_semantic_error_catch_rate"] is None
     assert report["summary"]["verified"]["repair_success_by_retry"]["1"]["attempted"] == 0
     assert "Completed 6/6: invalid (verified)" in capsys.readouterr().err
+
+
+def test_benchmark_accounts_for_input_rejection_and_isolates_mode_caches(monkeypatch, tmp_path):
+    seen = []
+    dsl = "alert on network_connection count >= 2 within 5m"
+
+    def fake_response(prompt, *, structured):
+        seen.append(os.environ["GEMINI_CACHE_DIR"])
+        usage = Path(os.environ["GEMINI_CACHE_DIR"]) / "usage.jsonl"
+        usage.parent.mkdir(parents=True, exist_ok=True)
+        with usage.open("a") as handle:
+            handle.write(json.dumps({"cached": False, "prompt_tokens": 4, "completion_tokens": 2}) + "\n")
+        return (json.dumps({"status": "supported", "rule": DetectionRule.model_validate(
+            parse_rule(dsl).to_dict()
+        ).model_dump(mode="json")}) if structured else dsl), False, 4, 2
+
+    monkeypatch.setenv("GEMINI_CACHE_DIR", "original")
+    monkeypatch.setattr(gemini, "_model_response", fake_response)
+    prior_usage = tmp_path / "free_text" / "usage.jsonl"
+    prior_usage.parent.mkdir()
+    prior_usage.write_text(
+        json.dumps({"cached": False, "prompt_tokens": 7, "completion_tokens": 5}) + "\n"
+        + json.dumps({"cached": True, "prompt_tokens": 7, "completion_tokens": 5}) + "\n"
+    )
+    cases = [
+        {"id": "valid", "valid": True, "prompt": "Detect network events", "expected_dsl": dsl},
+        {"id": "invalid", "valid": False, "prompt": "Block the source IP"},
+    ]
+    report = run_benchmark(cases, cache_root=tmp_path)
+    assert seen == [str(tmp_path / mode) for mode in evaluate.MODES]
+    for mode in evaluate.MODES:
+        summary = report["summary"][mode]
+        assert summary["input_rejections"] == 1
+        assert summary["initial_syntax_denominator"] == 1
+        assert summary["initial_syntax_pass_rate"] == summary["task_accuracy"] == 1
+        assert summary["recorded_model_calls"] == (2 if mode == "free_text" else 1)
+        assert summary["recorded_token_totals"] == (
+            {"prompt_tokens": 11, "completion_tokens": 7}
+            if mode == "free_text" else {"prompt_tokens": 4, "completion_tokens": 2}
+        )
+    assert os.environ["GEMINI_CACHE_DIR"] == "original"
 
 
 def test_benchmark_retries_rate_limits_and_stops_after_three_retries(monkeypatch):
@@ -102,11 +152,12 @@ def test_compiled_sigma_replay_measures_labeled_events():
     with (ROOT / "evaluation/network_logs.json").open() as handle:
         logs = [LogEntry.model_validate(row) for row in json.load(handle)]
     result = replay_sigma(compile_rule(rule), logs)
-    assert (result.true_positives, result.false_positives, result.false_negatives, result.true_negatives) == (2, 0, 0, 2)
-    assert result.precision == result.recall == 1.0
+    assert (result.true_positives, result.false_positives, result.false_negatives, result.true_negatives) == (10, 7, 3, 9)
+    assert result.precision == pytest.approx(10 / 17)
+    assert result.recall == pytest.approx(10 / 13)
 
     rule.threshold.operator = "gt"
-    assert replay_sigma(compile_rule(rule), logs).false_negatives == 2
+    assert replay_sigma(compile_rule(rule), logs).false_negatives == 7
 
 
 @pytest.mark.skipif(importlib.util.find_spec("sigma") is None, reason="optional pySigma evaluation dependency")

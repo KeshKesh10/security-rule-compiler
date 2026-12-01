@@ -15,11 +15,20 @@ evaluation replay uses pySigma to evaluate the compiled output.
 Vertex AI via `google-genai` has three modes: free-text DSL, schema-constrained
 AST JSON, and DSL with up to three repair attempts after an initial failure.
 Both generation formats are parsed or validated into the same Pydantic AST and
-sent through the same semantic checks. Repair prompts include structured
-diagnostics. Every returned response is cached locally; available token counts
+sent through the same semantic checks. An explicit `UNSUPPORTED` response
+terminates DSL repair rather than being treated as invalid syntax. Schema mode
+uses a response envelope that permits an explicit unsupported result without an
+AST. These changes do not guarantee that the model will recognize every
+unsupported request. Repair prompts include structured diagnostics. Every returned response is cached locally; available token counts
 and cache hits are logged. An optional Gemini Developer API provider uses an
 AI Studio key; it is separate from Vertex AI. See the [README](README.md) for
 setup and commands.
+
+A narrow phrase-based preflight rejects some explicit requests to block IPs or
+traffic, delete accounts, or send notifications, before any model call. It
+returns a structured diagnostic with no model attempt. It can miss other
+wordings and may reject detection-only descriptions that mention these phrases;
+it is not a general natural-language intent verifier.
 
 ## Design and limitations
 
@@ -45,6 +54,10 @@ not production security controls.
 
 Generation may produce a valid rule that does not match the user's requested
 intent; syntax and semantic checks cannot establish intent equivalence. The
+frontend asks the user to compare the original request with the proposed DSL
+and Sigma preview, then explicitly use or discard the draft. This is a human
+review safeguard, not automatic intent verification, and direct API callers
+do not go through it. The
 repair loop may exhaust its attempts, and cloud authentication, service errors,
 schema support or missing token metadata can prevent an experiment. Cached
 model responses and benchmark reports may contain sensitive inputs.
@@ -55,10 +68,13 @@ The benchmark contains 30 prompts, with 18 labeled supported and 12 labeled
 unsupported, and runs each through all three conditions. It calculates initial
 syntax pass rate, semantic catch rate for parseable unsupported responses,
 task accuracy, retry attempts and successes, and uncached token usage.
-The supplied replay dataset contains four synthetic labeled events. A local
-replay of the reference network rule produced TP=2, FP=0, FN=0 and TN=2,
-giving precision=1 and recall=1 on this tiny dataset. This result is not
-evidence of real-world performance.
+The replay dataset contains 29 hand-labeled synthetic events: 13 malicious
+and 16 benign. It includes TCP bursts, isolated TCP events, UDP events and
+benign process events. The reference rule detects at least two TCP connections
+in five minutes, not all kinds of malicious events. Compiled-Sigma replay
+produced TP=10, FP=7, FN=3 and TN=9: precision 0.588, recall 0.769 and
+F1 0.667. The AST simulator produced the same counts on these logs. The data
+and labels are illustrative, not evidence of real-world performance.
 
 In a desktop frontend test, the AST simulator evaluated the same threshold
 rule against its separate four-event sample and returned TP=2, FP=1, FN=0 and
@@ -69,35 +85,42 @@ On November 30, 2026, a live Vertex request for a TCP network count produced a
 verified DSL rule and Sigma output. A schema-mode request also produced a
 verified AST and Sigma output after the schema instructions were clarified.
 An earlier schema response used an unsupported field capitalization and was
-rejected by semantic validation. The verified-mode example needed no repair;
-the repair loop has been tested with mocks, but a successful live repair has
-not yet been demonstrated.
+rejected by semantic validation.
 
-A resumed live Vertex benchmark using `gemini-3.5-flash` completed all 90
-case/mode combinations before the management-warning policy was added:
+A fresh live Vertex benchmark on December 1, 2026 used `gemini-3.5-flash` for
+all 30 prompts in each mode, after the preflight and unsupported-response
+changes. Separate initially empty caches prevented cross-mode reuse. Three
+response-action prompts were rejected by preflight in each mode and never
+reached the model, so syntax rates use the remaining 27 cases.
 
-| Mode | Initial syntax pass | Initial semantic catches | Task accuracy | Compile rate |
-| --- | --- | --- | --- | --- |
-| Free text | 20/30 (66.7%) | 1/2 (50%) | 29/30 (96.7%) | 19/30 (63.3%) |
-| Schema | 30/30 (100%) | 2/12 (16.7%) | 19/30 (63.3%) | 28/30 (93.3%) |
-| Verified | 20/30 (66.7%) | 1/2 (50%) | 27/30 (90%) | 21/30 (70%) |
+| Mode | Initial syntax pass | Initial semantic catches | Task accuracy | Compile rate | Recorded responses |
+| --- | --- | --- | --- | --- | --- |
+| Free text | 19/27 (70.4%) | 1/1 | 30/30 (100%) | 18/30 (60.0%) | 27 |
+| Schema | 27/27 (100%) | 1/1 | 29/30 (96.7%) | 17/30 (56.7%) | 27 |
+| Verified | 19/27 (70.4%) | 1/1 | 30/30 (100%) | 18/30 (60.0%) | 28 |
 
 Semantic catches count only initially parseable responses to unsupported
 requests; their differing denominators make the rates unsuitable for direct
 comparison. Task accuracy requires an exact canonical AST match for supported
-requests or rejection for unsupported requests. Schema mode rejected only
-2 of the 12 unsupported requests, while verified mode rejected 9. In verified
-mode, 11 unsupported cases triggered repair and 2 of those produced an
-accepted rule despite the unsupported request. Verification therefore does not
-guarantee that the user's intent is supported.
+requests or rejection for unsupported requests. All three modes rejected all
+12 unsupported benchmark prompts; schema mode also rejected one supported
+external-IP request. The semantic-catch denominator of one is too small to
+support a general safety conclusion. These results apply to the fixed prompt
+set and do not guarantee intent fidelity on other requests.
 
-No supported case required a repair, so the benchmark did not demonstrate a
-successful live repair of a supported request. The final run reported 25, 24
-and 51 cache hits for free-text, schema and verified modes respectively;
-verified includes repair attempts. Reported uncached prompt/completion tokens
-were 733/30, 6329/474 and 1997/69, respectively. These exclude calls from
-earlier interrupted runs and responses cached during incomplete attempts, so
-they are neither total experiment cost nor directly comparable mode costs.
+No supported benchmark case required repair. One unsupported process/IP request
+generated an invalid field; a live repair returned `UNSUPPORTED`. In a separate
+controlled test, an invalid zero-minute rule was deliberately seeded rather
+than generated by Gemini. Given its diagnostic, a live Vertex repair produced
+the expected valid five-minute rule on the first retry. This demonstrates that
+case, not natural repair convergence across retries 1–3.
+
+The fresh benchmark recorded zero cache hits. Prompt/completion token counts
+were 3,943/290 for free text, 32,590/1,726 for schema, and 4,202/294 for
+verified, including its repair call. These are recorded model token counts, not
+billed costs; failed requests are not included and can lack usage metadata. The earlier resumed
+benchmark used shared caches and interrupted runs, so its token counts are not
+directly comparable with these totals.
 
 ## AI-tool usage disclosure
 
