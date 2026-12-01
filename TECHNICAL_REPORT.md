@@ -2,15 +2,14 @@
 
 ## Architecture
 
-The React frontend sends DSL and verified-mode Gemini requests to the FastAPI
-backend. A lexer and
-recursive-descent parser produce an AST that is mapped to the Pydantic
-`DetectionRule` contract. The semantic analyzer checks supported events,
-fields, operators, addresses, thresholds, windows, contradictions and selected
-broad conditions. The compiler validates again before producing Sigma YAML:
-a base rule and, for thresholds, a separate event-count correlation rule.
-The simulator calculates event-level metrics on labeled logs. The separate
-evaluation replay uses pySigma to evaluate the compiled output.
+Our frontend sends rules and verified-mode Gemini requests to the FastAPI
+backend. A lexer and recursive-descent parser turn DSL rules into an AST, which
+is mapped to the Pydantic `DetectionRule` format. The semantic analyzer checks
+events, fields, operators, addresses, thresholds, windows, contradictions, and
+selected broad conditions. The compiler checks the rule again before producing
+Sigma YAML: a base rule and, for thresholds, a separate event-count correlation
+rule. The simulator calculates event-level metrics on labeled logs. For the
+separate evaluation replay, we use pySigma to evaluate the compiled output.
 
 Vertex AI via `google-genai` has three modes: free-text DSL, schema-constrained
 AST JSON, and DSL with up to three repair attempts after an initial failure.
@@ -19,10 +18,10 @@ sent through the same semantic checks. An explicit `UNSUPPORTED` response
 terminates DSL repair rather than being treated as invalid syntax. Schema mode
 uses a response envelope that permits an explicit unsupported result without an
 AST. These changes do not guarantee that the model will recognize every
-unsupported request. Repair prompts include structured diagnostics. Every returned response is cached locally; available token counts
-and cache hits are logged. An optional Gemini Developer API provider uses an
-AI Studio key; it is separate from Vertex AI. See the [README](README.md) for
-setup and commands.
+unsupported request. Repair prompts include structured diagnostics. Each
+returned response is cached locally, and available token counts and cache hits
+are logged. An optional Gemini Developer API provider uses an AI Studio key;
+it is separate from Vertex AI. See the [README](README.md) for setup.
 
 A narrow phrase-based preflight rejects some explicit requests to block IPs or
 traffic, delete accounts, or send notifications, before any model call. It
@@ -57,8 +56,7 @@ intent; syntax and semantic checks cannot establish intent equivalence. The
 frontend asks the user to compare the original request with the proposed DSL
 and Sigma preview, then explicitly use or discard the draft. This is a human
 review safeguard, not automatic intent verification, and direct API callers
-do not go through it. The
-repair loop may exhaust its attempts, and cloud authentication, service errors,
+do not go through it. The repair loop may exhaust its attempts, and cloud authentication, service errors,
 schema support or missing token metadata can prevent an experiment. Cached
 model responses and benchmark reports may contain sensitive inputs.
 
@@ -118,14 +116,16 @@ case, not natural repair convergence across retries 1–3.
 The fresh benchmark recorded zero cache hits. Prompt/completion token counts
 were 3,943/290 for free text, 32,590/1,726 for schema, and 4,202/294 for
 verified, including its repair call. These are recorded model token counts, not
-billed costs; failed requests are not included and can lack usage metadata. The earlier resumed
-benchmark used shared caches and interrupted runs, so its token counts are not
-directly comparable with these totals.
+billed costs; failed requests are not included and can lack usage metadata.
+The earlier resumed benchmark used shared caches and interrupted runs, so its
+token counts are not directly comparable with these totals.
 
 ## AI-tool usage disclosure
 
-Generative AI assistance was used during development to help inspect and
-modify code, tests and documentation, and to identify potential issues.
-The team is responsible for reviewing, testing and validating all submitted
-work. The Gemini integration is also an experimental feature of the project;
-its output is validated as described above.
+We used generative AI assistance during development to help inspect and modify
+code, tests, and documentation, and to identify potential issues. Our team is
+responsible for reviewing, testing, and validating the work we submit.
+
+The application's Gemini integration is a separate project feature. We tested
+its output and report the results and limitations above; generated rules still
+need human review because validation cannot confirm the user's intent.
