@@ -7,10 +7,13 @@ const EXAMPLE = "alert on network_connection count >= 2 within 5m";
 
 function ErrorList({ errors }) {
   if (!errors?.length) return null;
+
   return (
     <div className="feedback feedback-error" role="alert">
       {errors.map((error, index) => (
-        <p key={index}><strong>{error.field || error.code}:</strong> {error.message}</p>
+        <p key={index}>
+          <strong>{error.field || error.code}:</strong> {error.message}
+        </p>
       ))}
     </div>
   );
@@ -18,10 +21,13 @@ function ErrorList({ errors }) {
 
 function WarningList({ warnings }) {
   if (!warnings?.length) return null;
+
   return (
     <div className="feedback feedback-warning" role="status">
       {warnings.map((warning, index) => (
-        <p key={index}><strong>Warning:</strong> {warning.message} {warning.hint}</p>
+        <p key={index}>
+          <strong>Warning:</strong> {warning.message} {warning.hint}
+        </p>
       ))}
     </div>
   );
@@ -48,63 +54,110 @@ function App() {
   const [loading, setLoading] = useState("");
   const [requestError, setRequestError] = useState("");
 
+  function clearResults() {
+    setPendingGeneration(null);
+    setValidation(null);
+    setSigma("");
+    setAst(null);
+    setMetrics(null);
+    setRequestError("");
+  }
+
   async function generate() {
-    setLoading("generate"); setRequestError("");
-    setPendingGeneration(null); setValidation(null); setSigma(""); setAst(null); setMetrics(null);
+    setLoading("generate");
+    clearResults();
     const requestPrompt = prompt.trim();
+
     try {
       const result = await generateRule(requestPrompt);
-      const lastAttempt = result.attempts?.slice(-1)[0];
+      const attempts = result.attempts || [];
+      const lastAttempt = attempts[attempts.length - 1];
+
       if (!result.verified || !result.ast || !result.sigma || !lastAttempt?.output) {
-        setValidation({ valid: false, errors: result.errors?.length ? result.errors : lastAttempt?.errors || [] });
+        const errors = result.errors?.length ? result.errors : lastAttempt?.errors || [];
+        setValidation({ valid: false, errors });
         setRequestError("Generation did not produce a verified rule.");
         return;
       }
+
       setPendingGeneration({
-        prompt: requestPrompt, rule: lastAttempt.output, ast: result.ast,
-        sigma: result.sigma, warnings: result.warnings,
+        prompt: requestPrompt,
+        rule: lastAttempt.output,
+        ast: result.ast,
+        sigma: result.sigma,
+        warnings: result.warnings,
       });
     } catch (error) {
       setRequestError(error.message);
-    } finally { setLoading(""); }
+    } finally {
+      setLoading("");
+    }
   }
 
   async function validate() {
-    setLoading("validate"); setRequestError(""); setPendingGeneration(null);
+    setLoading("validate");
+    setRequestError("");
+    setPendingGeneration(null);
+
     try {
       const result = await validateDsl(rule);
       setValidation(result);
       setAst(result.valid ? result.ast : null);
       setMetrics(null);
-      if (!result.valid) setSigma("");
+      if (!result.valid) {
+        setSigma("");
+      }
     } catch (error) {
-      setRequestError(error.message); setValidation(null); setAst(null);
-      setSigma(""); setMetrics(null);
+      setRequestError(error.message);
+      setValidation(null);
+      setAst(null);
+      setSigma("");
+      setMetrics(null);
+    } finally {
+      setLoading("");
     }
-    finally { setLoading(""); }
   }
 
   async function compile() {
-    setLoading("compile"); setRequestError(""); setPendingGeneration(null);
+    setLoading("compile");
+    setRequestError("");
+    setPendingGeneration(null);
+
     try {
       const result = await compileDsl(rule);
-      setSigma(result.sigma || ""); setAst(result.ast || null);
+      setSigma(result.sigma || "");
+      setAst(result.ast || null);
       setValidation({ valid: true, errors: [], warnings: result.warnings });
     } catch (error) {
       setRequestError(error.message);
-      setSigma(""); setAst(null); setMetrics(null); setValidation(null);
+      setSigma("");
+      setAst(null);
+      setMetrics(null);
+      setValidation(null);
+
       try {
         const result = await validateDsl(rule);
         setValidation(result);
-      } catch (_) { /* validation is handled by the compile error */ }
-    } finally { setLoading(""); }
+      } catch (_) {
+        // Keep the original compilation error if validation also fails.
+      }
+    } finally {
+      setLoading("");
+    }
   }
 
   async function loadSampleLogs() {
-    setLoading("logs"); setRequestError("");
-    try { setSampleLogs(await getSampleLogs()); }
-    catch (error) { setRequestError(error.message); }
-    finally { setLoading(""); }
+    setLoading("logs");
+    setRequestError("");
+
+    try {
+      const logs = await getSampleLogs();
+      setSampleLogs(logs);
+    } catch (error) {
+      setRequestError(error.message);
+    } finally {
+      setLoading("");
+    }
   }
 
   async function runSimulation() {
@@ -112,24 +165,29 @@ function App() {
       setRequestError("Compile a valid rule before running the sample simulation.");
       return;
     }
-    setLoading("simulate"); setRequestError("");
-    try { setMetrics(await simulateRule(ast)); }
-    catch (error) { setRequestError(error.message); setMetrics(null); }
-    finally { setLoading(""); }
+    setLoading("simulate");
+    setRequestError("");
+
+    try {
+      const result = await simulateRule(ast);
+      setMetrics(result);
+    } catch (error) {
+      setRequestError(error.message);
+      setMetrics(null);
+    } finally {
+      setLoading("");
+    }
   }
 
   async function copyYaml() {
-    if (sigma) await navigator.clipboard.writeText(sigma);
+    if (sigma) {
+      await navigator.clipboard.writeText(sigma);
+    }
   }
 
   function updateRule(value) {
     setRule(value);
-    setPendingGeneration(null);
-    setValidation(null);
-    setSigma("");
-    setAst(null);
-    setMetrics(null);
-    setRequestError("");
+    clearResults();
   }
 
   function useGeneratedRule() {
@@ -155,7 +213,9 @@ function App() {
           <div className="input-column">
             <section className="panel rule-panel" aria-labelledby="rule-heading">
               <h2 id="rule-heading">Rule Editor</h2>
-              <label className="field-label" htmlFor="rule-input">Detection rule (DSL)</label>
+              <label className="field-label" htmlFor="rule-input">
+                Detection rule (DSL)
+              </label>
               <textarea
                 id="rule-input"
                 value={rule}
@@ -180,7 +240,9 @@ function App() {
                 <div className="feedback-stack" aria-live="polite">
                   {validation && (
                     <div className={`feedback ${validation.valid ? "feedback-success" : "feedback-error"}`}>
-                      {validation.valid ? "Validation successful. Rule is supported and ready for compilation." : "Validation failed."}
+                      {validation.valid
+                        ? "Validation successful. Rule is supported and ready for compilation."
+                        : "Validation failed."}
                     </div>
                   )}
                   {!validation && !requestError && <p className="empty-message">No validation results yet.</p>}
@@ -199,7 +261,9 @@ function App() {
 
             <section className="panel generate-panel" aria-labelledby="generate-heading">
               <h2 id="generate-heading">Gemini Rule Generation</h2>
-              <label className="field-label" htmlFor="generation-request">Detection description</label>
+              <label className="field-label" htmlFor="generation-request">
+                Detection description
+              </label>
               <textarea
                 id="generation-request"
                 value={prompt}
@@ -215,7 +279,11 @@ function App() {
                 placeholder="For example, detect repeated network connections"
               />
               <div className="generate-footer">
-                <button disabled={Boolean(loading) || !prompt.trim()} onClick={generate} className="button button-secondary">
+                <button
+                  disabled={Boolean(loading) || !prompt.trim()}
+                  onClick={generate}
+                  className="button button-secondary"
+                >
                   {loading === "generate" ? "Generating..." : "Generate rule"}
                 </button>
                 <p>Requests may incur charges. Review generated rules; validation cannot confirm intent.</p>
@@ -223,7 +291,10 @@ function App() {
               {pendingGeneration && (
                 <section className="generation-review" aria-labelledby="review-heading">
                   <h3 id="review-heading">Review generated rule</h3>
-                  <p className="review-note">Confirm the rule matches your request. The compiler creates detection rules; it cannot block traffic or perform other actions.</p>
+                  <p className="review-note">
+                    Confirm the rule matches your request. The compiler creates detection
+                    rules; it cannot block traffic or perform other actions.
+                  </p>
                   <p className="review-label">Your request</p>
                   <p className="review-request">{pendingGeneration.prompt}</p>
                   <p className="review-label">Proposed DSL</p>
@@ -234,8 +305,12 @@ function App() {
                   </details>
                   <WarningList warnings={pendingGeneration.warnings} />
                   <div className="action-row">
-                    <button disabled={Boolean(loading)} onClick={useGeneratedRule} className="button button-primary">Use this rule</button>
-                    <button disabled={Boolean(loading)} onClick={() => setPendingGeneration(null)} className="button button-secondary">Discard</button>
+                    <button disabled={Boolean(loading)} onClick={useGeneratedRule} className="button button-primary">
+                      Use this rule
+                    </button>
+                    <button disabled={Boolean(loading)} onClick={() => setPendingGeneration(null)} className="button button-secondary">
+                      Discard
+                    </button>
                   </div>
                 </section>
               )}
@@ -254,7 +329,9 @@ function App() {
                 <span>rule.yml</span>
                 <span>{sigma ? "Compiled" : "Awaiting compilation"}</span>
               </div>
-              <pre className={sigma ? "output-code" : "output-code output-empty"}>{sigma || "Compile a rule to display Sigma YAML."}</pre>
+              <pre className={sigma ? "output-code" : "output-code output-empty"}>
+                {sigma || "Compile a rule to display Sigma YAML."}
+              </pre>
             </div>
             <p className="output-caption">Review the compiled rule before using it.</p>
           </section>

@@ -37,9 +37,7 @@ def sample_logs() -> List[LogEntry]:
 
 
 def simulate(rule: DetectionRule, logs: Sequence[LogEntry]) -> SimulationMetrics:
-    matching = [
-        index for index, log in enumerate(logs) if _matches_rule(rule, log)
-    ]
+    matching = [index for index, log in enumerate(logs) if _matches_rule(rule, log)]
     predicted = set(matching)
     if rule.threshold is not None:
         predicted = set()
@@ -61,7 +59,8 @@ def simulate(rule: DetectionRule, logs: Sequence[LogEntry]) -> SimulationMetrics
                 and (current_time - logs[ordered[start]].timestamp).total_seconds() <= window
             ):
                 start -= 1
-            if comparison(position - start, rule.threshold.count):
+            events_in_window = position - start
+            if comparison(events_in_window, rule.threshold.count):
                 predicted.update(ordered[start + 1 : position + 1])
 
     return metrics_for_predictions(logs, predicted)
@@ -93,9 +92,7 @@ def _matches_rule(rule: DetectionRule, log: LogEntry) -> bool:
     return all(_matches_condition(condition, log.fields) for condition in rule.conditions)
 
 
-def _matches_condition(
-    condition: AstCondition, fields: Mapping[str, Any]
-) -> bool:
+def _matches_condition(condition: AstCondition, fields: Mapping[str, Any]) -> bool:
     value = fields.get(condition.field)
     expected = condition.value
     operator = condition.operator

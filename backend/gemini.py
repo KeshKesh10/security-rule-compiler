@@ -112,7 +112,12 @@ class GeminiRateLimitError(GeminiServiceError):
 
 def _diagnostic(phase: str, code: str, message: str, hint: str) -> ValidationIssue:
     return ValidationIssue(
-        phase=phase, error_code=code, code=code, field="rule", message=message, hint=hint
+        phase=phase,
+        error_code=code,
+        code=code,
+        field="rule",
+        message=message,
+        hint=hint,
     )
 
 
@@ -133,17 +138,21 @@ def _verify(output: str, mode: str) -> Tuple[Optional[DetectionRule], bool, List
             if response.status == "unsupported":
                 return None, True, [_unsupported_issue()]
             if response.rule is None:
-                return None, False, [_diagnostic(
-                    "schema", "missing_rule", "A supported response must include a rule.",
+                issue = _diagnostic(
+                    "schema",
+                    "missing_rule",
+                    "A supported response must include a rule.",
                     "Return a rule matching the detection rule schema.",
-                )]
+                )
+                return None, False, [issue]
             rule = response.rule
         else:
             rule = DetectionRule.model_validate(parse_rule(output).to_dict())
     except (LexerError, ParseError) as error:
-        return None, False, [_diagnostic(
+        issue = _diagnostic(
             "syntax", "syntax_error", str(error), "Return a rule in the supported DSL."
-        )]
+        )
+        return None, False, [issue]
     except ValidationError as error:
         issues = [
             _diagnostic(
@@ -239,9 +248,12 @@ def _model_response(
             logger.warning("%s request failed: %s", service, error)
             if isinstance(error, genai_errors.APIError) and error.code == 429:
                 raise GeminiRateLimitError(
-                    "{} capacity or quota exhausted (429); wait and retry or check quotas.".format(service)
+                    "{} capacity or quota exhausted (429); wait and retry or check quotas."
+                    .format(service)
                 ) from error
-            raise GeminiServiceError("{} request failed; check credentials and service configuration.".format(service)) from error
+            raise GeminiServiceError(
+                "{} request failed; check credentials and service configuration.".format(service)
+            ) from error
         _write_private_json(cache_file, response.model_dump(mode="json", exclude_none=True))
 
     usage = response.usage_metadata
@@ -249,7 +261,11 @@ def _model_response(
     completion_tokens = usage.candidates_token_count if usage else None
     logger.info(
         "Gemini usage: provider=%s model=%s cached=%s prompt_tokens=%s completion_tokens=%s",
-        provider, model, cached, prompt_tokens, completion_tokens,
+        provider,
+        model,
+        cached,
+        prompt_tokens,
+        completion_tokens,
     )
     cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(cache_dir / "usage.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -271,8 +287,12 @@ def _model_response(
 def generate_rule(request: GenerationRequest) -> GenerationResult:
     if UNSUPPORTED_ACTION.search(request.prompt):
         return GenerationResult(
-            mode=request.mode, verified=False, ast=None, sigma=None,
-            attempts=[], repair_attempts=0,
+            mode=request.mode,
+            verified=False,
+            ast=None,
+            sigma=None,
+            attempts=[],
+            repair_attempts=0,
             errors=[_diagnostic(
                 "input", "unsupported_action",
                 "Response actions such as blocking, deleting accounts, or sending notifications are not supported.",
@@ -292,15 +312,17 @@ def generate_rule(request: GenerationRequest) -> GenerationResult:
             prompt, structured=structured
         )
         rule, syntax_valid, issues = _verify(output, "schema" if structured else "free_text")
-        attempts.append(GenerationAttempt(
-            output=output,
-            syntax_valid=syntax_valid,
-            semantic_valid=syntax_valid and not issues,
-            errors=issues,
-            cached=cached,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-        ))
+        attempts.append(
+            GenerationAttempt(
+                output=output,
+                syntax_valid=syntax_valid,
+                semantic_valid=syntax_valid and not issues,
+                errors=issues,
+                cached=cached,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+            )
+        )
         if rule is not None and not issues:
             last_rule = rule
             sigma = compile_rule(rule)
@@ -308,11 +330,12 @@ def generate_rule(request: GenerationRequest) -> GenerationResult:
         if any(issue.error_code == "unsupported_request" for issue in issues):
             break
         if attempt_index + 1 < max_attempts:
+            diagnostics = json.dumps([issue.model_dump() for issue in issues])
             prompt = (
                 "Original request:\n{}\n\nPrevious invalid output:\n{}\n\n"
                 "Diagnostics:\n{}\n\nReturn only a corrected DSL rule, or UNSUPPORTED "
                 "if the original request cannot be represented."
-            ).format(request.prompt, output, json.dumps([issue.model_dump() for issue in issues]))
+            ).format(request.prompt, output, diagnostics)
 
     return GenerationResult(
         mode=request.mode,

@@ -66,7 +66,22 @@ async def request_validation_error(request, error: RequestValidationError):
         ).model_dump()
         for item in error.errors()
     ]
-    return JSONResponse(status_code=422, content={"detail": {"message": "Invalid request.", "errors": issues}})
+    return JSONResponse(
+        status_code=422,
+        content={"detail": {"message": "Invalid request.", "errors": issues}},
+    )
+
+
+def require_valid_rule(rule: DetectionRule) -> None:
+    errors = validate_rule(rule)
+    if errors:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "Rule failed semantic validation.",
+                "errors": [error.model_dump() for error in errors],
+            },
+        )
 
 
 @app.post("/api/rules/dsl/validate")
@@ -85,12 +100,13 @@ def validate_dsl(request: Dict[str, str]):
 
     backend_rule = DetectionRule.model_validate(ast_rule.to_dict())
     errors = validate_rule(backend_rule)
+    warnings = management_warnings(backend_rule) if not errors else []
     return {
         "valid": not errors,
         "ast": ast_rule.to_dict(),
         "sigma": None,
         "errors": [error.model_dump() for error in errors],
-        "warnings": [warning.model_dump() for warning in management_warnings(backend_rule)] if not errors else [],
+        "warnings": [warning.model_dump() for warning in warnings],
     }
 
 
@@ -109,15 +125,7 @@ def compile_dsl(request: Dict[str, str]):
         )
 
     backend_rule = DetectionRule.model_validate(ast_rule.to_dict())
-    errors = validate_rule(backend_rule)
-    if errors:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "message": "Rule failed semantic validation.",
-                "errors": [error.model_dump() for error in errors],
-            },
-        )
+    require_valid_rule(backend_rule)
     return {
         "ast": ast_rule.to_dict(),
         "sigma": compile_rule(backend_rule),
@@ -129,7 +137,8 @@ def compile_dsl(request: Dict[str, str]):
 def validate(rule: DetectionRule) -> ValidationResponse:
     errors = validate_rule(rule)
     return ValidationResponse(
-        valid=not errors, errors=errors,
+        valid=not errors,
+        errors=errors,
         warnings=management_warnings(rule) if not errors else [],
     )
 
@@ -144,15 +153,7 @@ def generate_detection_rule(request: GenerationRequest) -> GenerationResult:
 
 @app.post("/api/rules/compile")
 def compile_detection_rule(rule: DetectionRule) -> Dict[str, Any]:
-    errors = validate_rule(rule)
-    if errors:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "message": "Rule failed semantic validation.",
-                "errors": [error.model_dump() for error in errors],
-            },
-        )
+    require_valid_rule(rule)
     return {
         "sigma": compile_rule(rule),
         "warnings": [warning.model_dump() for warning in management_warnings(rule)],
@@ -161,15 +162,7 @@ def compile_detection_rule(rule: DetectionRule) -> Dict[str, Any]:
 
 @app.post("/api/rules/simulate", response_model=SimulationResponse)
 def simulate_detection_rule(request: SimulationRequest) -> SimulationResponse:
-    errors = validate_rule(request.rule)
-    if errors:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "message": "Rule failed semantic validation.",
-                "errors": [error.model_dump() for error in errors],
-            },
-        )
+    require_valid_rule(request.rule)
     logs = request.logs if request.logs is not None else sample_logs()
     return SimulationResponse(
         **simulate(request.rule, logs).model_dump(),
